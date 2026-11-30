@@ -43,10 +43,14 @@ def ok(cond, label):
 
 
 def run_py(args, cwd=None):
+    # encoding is explicit: these scripts print Chinese, and CI's Windows
+    # runner decodes pipes as cp1252. With text=True and no encoding the
+    # reader thread dies on UnicodeDecodeError and stdout comes back None.
     r = subprocess.run([sys.executable] + args, capture_output=True, text=True,
-                       timeout=120, cwd=cwd or ROOT,
+                       encoding="utf-8", errors="replace", timeout=120,
+                       cwd=cwd or ROOT,
                        env=dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8"))
-    return r.returncode, r.stdout, r.stderr
+    return r.returncode, r.stdout or "", r.stderr or ""
 
 
 def make_wav(path, seconds=1.0):
@@ -327,18 +331,20 @@ def case_transcribe(tmp):
 
     # CLI surface
     r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "transcribe.py"), "--help"],
-                       capture_output=True, text=True, timeout=60,
-                       env=dict(os.environ, PYTHONUTF8="1"))
+                       capture_output=True, text=True, encoding="utf-8", errors="replace",
+                       timeout=60,
+                       env=dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8"))
     for flag in ("--beam-size", "--vocab", "--punct", "--no-simplified", "--ffmpeg",
                  "--keep-audio", "--cookies", "--cookies-from-browser"):
-        ok(flag in r.stdout, "cli: transcribe --help has %s" % flag)
+        ok(flag in (r.stdout or ""), "cli: transcribe --help has %s" % flag)
     for script, flags in (("online_transcribe.py", ("--vocab", "--punct", "--no-simplified", "--beam-size")),
                           ("video_digest.py", ("--vocab", "--punct", "--no-simplified", "--beam-size"))):
         r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", script), "--help"],
-                           capture_output=True, text=True, timeout=60,
-                           env=dict(os.environ, PYTHONUTF8="1"))
+                           capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=60,
+                           env=dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8"))
         for flag in flags:
-            ok(flag in r.stdout, "cli: %s --help has %s" % (script, flag))
+            ok(flag in (r.stdout or ""), "cli: %s --help has %s" % (script, flag))
 
 
 # --------------------------------------------------------------- extract_subs
@@ -467,6 +473,13 @@ def case_cleanup(tmp):
 
 
 def main():
+    # CI's Windows runner uses cp1252 for the console; a Chinese failure label
+    # must not turn a logic failure into a UnicodeEncodeError.
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
     tmp = tempfile.mkdtemp(prefix="asr_v16_unit_")
     try:
         case_text_norm()

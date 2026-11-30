@@ -920,6 +920,10 @@ Remove-Item Env:PYTHONUTF8, Env:PYTHONIOENCODING -ErrorAction SilentlyContinue
 python tests/run_smoke.py
 ```
 
+注入只解决了**子进程**的编码，父进程（测试 harness 自己）解码子进程输出时仍按宿主 locale。Windows 中文机是 cp936，GitHub Actions 的 `windows-latest` 是 **cp1252**，两者都会在读到 UTF-8 中文时报 `UnicodeDecodeError`。`subprocess.run(..., text=True)` 不写 `encoding` 时，解码在读取线程里失败，异常被吞、`stdout` 变成 `None`，最后的报错是一句毫不相干的 `TypeError: argument of type 'NoneType' is not iterable`。
+
+所以规则是：**凡是 `capture_output` + `text=True`，必须显式 `encoding="utf-8", errors="replace"`**，不要依赖宿主 locale；取结果时用 `r.stdout or ""` 兜底。v1.6 的 `run_v16_unit.py` 漏了这一条，本地因 `PYTHONUTF8=1` 跑绿，CI 在 cp1252 下直接红（run `46396520202`）。
+
 ### 改动红线
 
 1. **不破坏 `--json` 现有键**：`error` / `red` / `warn` / `duration` / `has_timestamps` / `note` 与全部指标键保留，新字段只能是附加。

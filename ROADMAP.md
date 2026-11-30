@@ -53,6 +53,8 @@
 
 **文档**：README 中英（新 CLI 参数、`input`/`text_norm` 字段、CPU 默认档、繁简/标点、cleanup、`rtf_x` 含义澄清、已验证平台表加「社区实测一次」行）、SKILL.md（能力表、流程步 1/3、硬约束、可执行脚本、决策路由、tests 行）、`references/03-parameters.md`（beam 与 `--vocab` 口径）、`05-vocabulary.md`（`--vocab` 定位）、`06-environment.md` 新增 §7.4 纯 CPU / 非 Windows、`10-commands.md`（探针、链接、cleanup、十六套命令）、`facts.md`。
 
+**CI 红（v1.6.1，同日）**：推送后 run `46396520202` 的 `offline-suites` 失败，`run_v16_unit.py:341` 报 `TypeError: argument of type 'NoneType' is not iterable`。根因不在逻辑：`subprocess.run(..., capture_output=True, text=True)` 没写 `encoding`，harness **父进程**按宿主 locale 解码子进程的 UTF-8 中文；本机因父进程也在 `PYTHONUTF8=1` 下（`locale.getencoding()` 返回 `utf-8`）侥幸通过，GitHub `windows-latest` 是 **cp1252**，`_readerthread` 解码失败、异常被吞、`stdout` 变成 `None`。修复：`run_py()` 与两处 `--help` 调用显式 `encoding="utf-8", errors="replace"`，消费处用 `r.stdout or ""`；`main()` 把 stdout/stderr 重配成 UTF-8，避免中文 FAIL 标签在 cp1252 控制台二次翻车。验证：清空 `PYTHONUTF8` / `PYTHONIOENCODING` 后本机 cp936 **复现原错误**，修复后十六套 + media 全绿（2581 + 220）；再用 `locale.getencoding = lambda: "cp1252"` 强制模拟 runner，`run_v16_unit.py` 114 断言通过。README 中英「假绿陷阱」补一条硬规则：`capture_output` + `text=True` 必须显式 `encoding`，不许依赖宿主 locale。
+
 **没做的（只记录）**：仓库体量与依赖锁死未改（不加可选依赖分组、不拆包）；`quick_validate.py` 的 `agent_created` 提示未采纳；真实在线平台 discontinuity 仍未取样；ARM proot 环境本身未复测（所有 CPU 数字来自本机 RTX 4060 机器的 `--device cpu`）；`extract_subs` 对平台链接不做 yt-dlp 字幕文件下载（多数平台字幕是独立文件，当前只能从流里找轨）。
 
 

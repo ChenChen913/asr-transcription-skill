@@ -920,6 +920,10 @@ Remove-Item Env:PYTHONUTF8, Env:PYTHONIOENCODING -ErrorAction SilentlyContinue
 python tests/run_smoke.py
 ```
 
+That injection only covers the **child** process. The parent (the harness itself) still decodes the child's output using the host locale. A Chinese Windows box is cp936, and GitHub Actions' `windows-latest` is **cp1252**; both raise `UnicodeDecodeError` on UTF-8 Chinese. When `subprocess.run(..., text=True)` has no `encoding`, the decode fails inside the reader thread, the exception is swallowed, `stdout` becomes `None`, and the error you finally see is an unrelated `TypeError: argument of type 'NoneType' is not iterable`.
+
+So the rule is: **every `capture_output` + `text=True` call must pass `encoding="utf-8", errors="replace"` explicitly** and never rely on the host locale; use `r.stdout or ""` when consuming it. v1.6's `run_v16_unit.py` missed this, was green locally thanks to `PYTHONUTF8=1`, and went red on CI under cp1252 (run `46396520202`).
+
 ### Red lines
 
 1. **Never break existing `--json` keys**: `error` / `red` / `warn` / `duration` / `has_timestamps` / `note` and all metric keys stay. New fields are additive only.
