@@ -10,6 +10,7 @@
 
 | 版本 | 日期 | 做了什么 |
 |---|---|---|
+| **v1.6** | **2026-11-30** | **PR 合并 + 社区实测报告整改**：① 合并 PR #1（SKILL.md `description` 加引号：原值含 `video links: resolving`，YAML 当成嵌套映射，整份 frontmatter 报 `mapping values are not allowed in this context`，Skill 静默不加载）并压到 1016 字（≤ 1024）；新增 `tests/run_skillmeta_unit.py`（21 条，对旧版精确复现该错误）。② 合并 PR #2（`docs/实测报告_20261130_新闻周刊.md`，ARM 手机 proot 纯 CPU 实测）并逐项整改：**P0** 新增 `scripts/text_norm.py`（手写 616 条繁=简字表 + 规则标点，import 时断言无反向 token），`transcribe.py` / `online_transcribe.py` / `video_digest.py` 默认繁→简归一 + 原文每百字标点 < 1 时规则补全（`--punct auto|rule|off`、`--no-simplified`，报告在 `text_norm`，MD 写明「非模型判断」），摘要分句不再退化；新增 `scripts/cleanup.py`（默认 dry-run、`--yes` 才删、模型目录须显式 `--model-dir` 且含 `model.bin`+`config.json`、盘符根/家目录/仓库/临时根一律拒绝、不 pip uninstall、不碰共享缓存）。**P1** `extract_subs.py --input` 直接吃 `http(s)` 链接（经 `adapters/` 解析，流 URL + UA/Referer 交给 ffprobe/ffmpeg，`--cookies`；只有整段下载一条路的链接明确拒绝）；`transcribe.py --wav` 接受视频/音频容器（ffmpeg 解到临时目录，跑完即删）与 `http(s)` 链接（整段取流 ≤ 1800 s，取流时间轴并入 `task_status`）；CPU 默认参数档：不写 `--beam-size` 时 cpu 1 / cuda 5，`params.beam_size_source` 记来源，GPU→CPU 回退同样换档（实测同一 20 s：cuda 11.05× / cpu 3.41×）。**P2** `check_env.py` 真跑探针（ffmpeg 渲染 0.3 s → ffprobe 读回，失败即 FAIL，假 ffprobe 过不了）+ `--infer-model` 真推理（CUDA 下套 DLL 修复；首次就抓到 check_env 自身缺 `prepare_cuda_dlls`）+ 无 NVIDIA 静默 + 磁盘根按平台枚举。**P3** `--vocab` 术语表（`#` 整行注释、≤ 200 条，注入 `initial_prompt`，只作提示）。JSON 新键全是附加：`input` / `params.beam_size_source` / `params.vocab` / `params.simplified` / `params.punct` / `text_norm`；旧字段与 CLI 不动；无新依赖。新增 `tests/run_v16_unit.py`（114 条，平台链接用 mock `probe`），十六套离线 **2581** + 媒体 220 = **2801** 断言；CI 加入两套新套件。文档：README 中英、SKILL.md、`references/03/05/06/10`、`facts.md`。**未做（只记录）**：仓库体量与依赖锁死未改；`quick_validate.py` 对 `agent_created` 的提示未采纳（平台自身键）；真实在线平台 discontinuity 仍未取样；真平台链接只在本地手动跑过 B 站一条（无字幕轨 → 退出 3），不写成已验证。 |
 | **v1.5** | **2026-11-30** | **质量加固（不重构、不加功能）**：① `batch_transcribe.py` 完整继承单文件 `task_status` / `task_reasons`——`results[]` 新增 `task_status` / `task_reasons` / `task_status_origin`，顶层新增 `task_counts`，批次 `task_status` 由单文件状态 + 进程失败 / 超时 / 中断 / 产物完整性汇总（全部 completed → completed；有 needs_review → needs_review；有失败但有可用结果 / partial / 中断 → partial；全部失败或无输入 → failed），退出码语义不变但 **exit 0 + JSON/MD 齐全不再等于批次 completed**；无 `task_status` 的历史 JSON 按 error / QC / timeline 推断并标 `inferred`，不默认 completed；声明 `failed` 的产物不再被当作已完成跳过。旧字段全部保留、CLI 参数不变。② `online_transcribe.run_windows` 修正：`fetch_audio` 返回的 `missing_intervals` 已是绝对区间，旧代码在窗口起点 > 0 时又加了一次窗口偏移，导致顶层 `timeline.missing_intervals` / QC RED 位置错位。③ 新增 `tests/run_batch_status_unit.py`（155 条，场景 A–H 直接断言最终 `_batch/summary.json`）与 `tests/run_media_unit.py`（220 条，需本机 ffmpeg：现场生成带 `EXT-X-DISCONTINUITY` 的 TS / fMP4 清单经真实 `fetch_audio` 解码核对时间轴，缺失 / 损坏分片走到 QC 与任务状态，SRT/VTT 由 ffprobe / ffmpeg 解析）。十四套离线 **2446** + 媒体 220 = **2666** 断言；`to_subtitle.py` 与 `media_stream.py` 本身未改（实测已满足）。CI 加入新套件（媒体套件无 ffmpeg 时自跳过）。 |
 | **v1.4** | **2026-11-30** | **时间轴正确性与任务状态**：在线 HLS 窗口不再把存活分片首尾拼接（会把缺失点之后的音频整体前移，ASR 时间戳随之系统性偏早），改为按 playlist 连续性分组成 runs、每个 run 单独解码后按原位置放回，缺失区间在原位补静音；`fetch_audio` 保持 `covered_start=start` / `covered_end=end`（WAV 与请求区间精确对齐）并返回 `timeline` 块（`placement` / `reliable` / `incomplete` / `missing_intervals` / `audio_intervals` / `audio_seconds` / `discontinuity_crossed` / `issues`）与 `missing_fragments`；`fetch_frame` 在覆盖目标时间点的分片缺失时直接拒绝，不取相邻分片冒充。`EXT-X-DISCONTINUITY` 与 `EXT-X-MAP` 变化都切分 run。新增 `scripts/task_status.py` 统一四态完成度（completed / partial / needs_review / failed，严重度只升不降），6 个生产脚本 + 批量摘要写 `task_status` / `task_reasons`，写出 MD 或退出 0 不再等于成功。新增 `scripts/to_subtitle.py` 从产物 JSON 导出 SRT/VTT（不重跑 ASR、不改源 JSON）。`qc_check.py` 新增 `AUDIO WINDOW INCOMPLETE` / `TIMELINE UNRELIABLE` 两个 RED。`video_digest.py` 摘要按相似度去重、按时间分桶覆盖全片、逐句带原始时间与来源标签、综合摘要标 `duplicate_of`。十三套离线测试 **2291** 断言（v1.3 为 1928，+363）。 |
 | v0.1 | 2026-11-05 | 把《转写经验（通用版）》拆成三级加载的 Skill：精简 `SKILL.md` + 10 个 `references/` + 完整原文归档 `docs/`；附 `check_env.py`、`qc_check.py`。建私有仓库。 |
@@ -32,7 +33,28 @@
 | **v1.2** | **2026-11-06** | **按第二轮代码审查整改（5 条意见全部核实成立，1 条只采纳一半）**：① 固定文案过滤从"全局文字集合"改为 `(槽位, 帧)` 删除掩码，不再误删后面出现的同句台词；② `merge_sources.load()` 拒绝无效时间轴，不再 `max(e,s)` 夹值 + 静默排序；③ `--max-frames` 降频到 ≤0.5 fps 时明确标记低覆盖率（参数 / MD / 控制台）并给出分段做法，**不**做成自动分段；④ 音频解码改为临时文件 + `wave` 完整性校验 + 原子替换，残缺缓存触发重解码；⑤ `stage_aside()` 备份失败回滚并让任务失败，不再静默吞异常。六套测试 1104+43+79+145+106+74 = **1551**。 |
 | **v1.3** | **2026-11-30** | **融合在线视频（承接 video-digest）**：新增 `adapters/` 12 个文件——统一 `MediaInfo` 26 键契约、纯 Python AES-128、自研 HLS 解析（master/媒体清单、EXT-X-MEDIA 音频轨、EXT-X-MAP、BYTERANGE、DISCONTINUITY、分片缺失容忍）、平台目录与失败分类、本地/直链/yt-dlp/央视频（pure Python 重写 ysp.js 签名）/央视网适配器；新增 5 个 CLI：`probe_media.py`（只解析不下载）、`media_stream.py`（按窗口取音频/帧）、`frame_grab.py`（四种抽帧 + 去重 + 索引）、`online_transcribe.py`（复用 transcribe 的模型与回退，模型只建一次，时间戳绝对化）、`video_digest.py`（文字稿/字幕优先 + 抽帧 + 摘要 + QC 编排）。`qc_check.py` 增加 `window` 口径（短窗口不再误报密度/尾部）。新增 4 套离线测试 377 断言，十套合计 **1928**。平台实测分级：央视频 / B 站 / 微博 / 央视网 / YouTube 已验证；抖音 / 西瓜 / 优酷 / Vimeo 需 Cookie；腾讯部分支持；小红书 / 爱奇艺当前失败；快手 / 视频号手动导入。新增 `references/11-platforms.md`、`12-online-video.md`、`13-official-text.md` 与 `docs/融合架构.md`；SKILL/README（中英）/facts 同步。**未迁移** video-digest 的 `cleanup.sh`（pip uninstall / 清缓存）与硬编码 Android 路径；不保留两套 ASR、不下载整片、不绕 DRM。 |
 
-### v1.5 质量加固：批次状态继承、discontinuity 真实媒体验证、字幕导出实测（2026-11-30）
+### v1.6 PR 合并与社区实测整改：frontmatter 坑、繁简/标点、CPU 默认档、真探针、cleanup（2026-11-30）
+
+**起点**：v1.5 推送后出现两件事。一是截图显示 SKILL.md 根本加载不了：`Error in user YAML: mapping values are not allowed in this context at line 2 column 597`——`description:` 是无引号 plain scalar，里面恰好有 `video links: resolving`，`": "` 让 YAML 把后半截当成嵌套映射，整个 Skill 静默消失，而不是报错给用户。二是 PR #2（`docs/实测报告_20261130_新闻周刊.md`）在 ARM 手机 proot 纯 CPU 上跑 small 模型，列了一串真问题：0 标点且混繁体、摘要退化成一段、`extract_subs.py --input <短链>` 报 `Invalid data`、`check_env.py` 对假 ffprobe 假阳性、没有 cleanup、文档默认 Win+CUDA、`rtf_x` 命名易看反。
+
+**frontmatter（PR #1 + 本地）**：加双引号修复，同时把 description 压到 1016 字（上限 1024）。新增 `tests/run_skillmeta_unit.py`（21 条）：无引号值不得含 `": "` / `" #`、引号需闭合、键白名单含 `agent_created`、≤ 1024、装了 PyYAML 则再解析一次并捕获异常为 FAIL；对 `8e3a5a1:SKILL.md` 跑会报 3 个 FAIL 含原文错误。官方 `skill-creator-for-work/scripts/quick_validate.py` 另报 `agent_created` 为不允许的键——那是平台自身写入的 frontmatter，未删，只记录。
+
+**P0 文本后处理（`scripts/text_norm.py`）**：繁→简用**手写逐字表**（616 条 `繁=简`，只收常用字；`乾/著` 只按整词处理），不是 OpenCC/zhconv——不引入依赖。踩坑：第一版用紧凑串写表导致多对顺序写反（`构構/数數/话話`），改为显式 token 并在 import 时断言「简化字不得再作为繁体键」。规则标点只在原文 `punct_per_100 < 1.0` 时自动触发（`--punct auto`），`rule` 强制、`off` 关闭；只加句末 `。/？`（疑问尾词判断）与常见连词前的 `，`，避开 `最后/结果/还是` 这类歧义词与单字；非 `zh` 不处理。`transcribe.py` / `online_transcribe.py` / `video_digest.py` 三处接入，报告写进 `text_norm`（`simplified_chars / punct / commas_added / raw_punct_per_100 / applied / rule_punctuated`），MD 头部用 `tn.note()` 一行说明，且区分「模型输出无标点」与「`--punct rule` 强制但文本未改」。
+
+**P0 cleanup（`scripts/cleanup.py`）**：默认 dry-run 只列，`--yes` 才删。只碰四类：`%TEMP%/asr_window_*|asr_input_*|asr_envprobe_*|asr_infer_*`、`--dirs` 一层内的 `*.part/*.tmp/*.lock`（`--wav` 连 WAV）、`--pycache`、显式 `--model-dir`（须含 `model.bin`+`config.json`）。拒绝：盘符根 / 家目录 / 仓库 / 临时根 / 符号链接 / 非模型目录；有拒绝项退出 2。**不 pip uninstall、不碰 pip/HF 缓存**——遵守硬约束「破坏性操作默认不做」。
+
+**P1 输入与默认档**：`extract_subs.py --input` 拆出 `^https?://`，`resolve_link()` 走 `media_stream.probe` + `registry.merge_opts`，按 `_route` 的视频口径取 HLS master 或 ytdlp `direct_video/direct_audio`（UA + 适配器放行的安全头，不含 Cookie），登记到 `INPUT_HEADERS / INPUT_ALIASES / LINK_INFO`，`probe()` / `extract_track()` 在 `-i` 前插 `-headers`；`process_one` 放行已登记 URL；`key_of` 用原链接 basename；新增 `--cookies/--cookies-from-browser`。只有整段 yt-dlp 下载一条路的链接返回明确错误（`no seekable stream … download it first`），不再把网页喂给 ffmpeg。`transcribe.py --wav` 新增 `prepare_input()`：WAV 直读；其它本地文件 `ms.decode_file` 到 `asr_input_*` 临时目录（finally 删除，`--keep-audio` 保留）；URL 经 `ms.probe` + `fetch_audio` 整段取流（> `MAX_WINDOW_SECONDS` 1800 s 退出 2 提示改用 online_transcribe），`input` 块记录 kind/url/platform/title/method/source_duration/warnings/timeline，`timeline_verdict()` 把 unreliable→needs_review、incomplete→partial 并入 `task_status`。`resolve_beam_size()`：显式值 → `explicit`；否则 cpu 1 / cuda 5；GPU 失败回退 CPU 时同样换到 cpu-default。真实验证：同一 20 s 音频 cuda/float16 beam 5 → 11.05×，cpu/int8 beam 1 → 3.41×；临时目录残留 0；B 站一条免 Cookie 链接经 `extract_subs.py --list` 能打开流（无字幕轨 → 退出 3，`Invalid data` 消失）。
+
+**P2 真探针（`scripts/check_env.py`）**：`ffmpeg_probe()` 用 ffmpeg 渲染 0.3 s 正弦波再让 ffprobe 读回时长，失败即 `[FAIL]`（版本字符串能过、假二进制过不了）；`--infer-model` 加载模型真推理 1 s，CUDA 下先 `prepare_cuda_dlls()`——**第一次跑就抓到 check_env 自己缺这一步**（`cublas64_12.dll is not found`），补上后 cuda 3.4 s / cpu 8.4 s 通过。无 NVIDIA 时跳过 nvidia-smi / DLL / compute_types，`cuda_compute_types=null`，只提示 CPU-only；磁盘根按平台枚举（Windows 全部存在的盘符；Linux `/`、`/home`、`/data`、`/sdcard`、`/storage/emulated`）。`problems()` 新增探针失败与推理失败两条。
+
+**P3 术语表**：`load_vocab()` 按行解析、`#` 开头整行跳过（第一版按空白切分把 `# comment` 里的 `comment` 当成了术语，单测抓到）、≤ 200 条 / 1000 字；`build_prompt()` 以「专有名词：…。」追加进 `DEFAULT_PROMPT`，`--no-prompt` 时只剩术语表；`params.vocab = {file, terms}`。
+
+**测试账本**：十六套离线 **2581**（v1.5 为 2446，+21 skillmeta、+114 v16），加 `run_media_unit.py` 220 共 **2801**；CI 加入 `run_skillmeta_unit.py` 与 `run_v16_unit.py`。`run_v16_unit.py` 的平台链接用 mock `media_stream.probe` 验证「流 URL + 安全请求头 + 别名」装配，真平台链接只在本地预发布手动跑，不写成已验证。
+
+**文档**：README 中英（新 CLI 参数、`input`/`text_norm` 字段、CPU 默认档、繁简/标点、cleanup、`rtf_x` 含义澄清、已验证平台表加「社区实测一次」行）、SKILL.md（能力表、流程步 1/3、硬约束、可执行脚本、决策路由、tests 行）、`references/03-parameters.md`（beam 与 `--vocab` 口径）、`05-vocabulary.md`（`--vocab` 定位）、`06-environment.md` 新增 §7.4 纯 CPU / 非 Windows、`10-commands.md`（探针、链接、cleanup、十六套命令）、`facts.md`。
+
+**没做的（只记录）**：仓库体量与依赖锁死未改（不加可选依赖分组、不拆包）；`quick_validate.py` 的 `agent_created` 提示未采纳；真实在线平台 discontinuity 仍未取样；ARM proot 环境本身未复测（所有 CPU 数字来自本机 RTX 4060 机器的 `--device cpu`）；`extract_subs` 对平台链接不做 yt-dlp 字幕文件下载（多数平台字幕是独立文件，当前只能从流里找轨）。
+
 
 **起点**：v1.4 让单文件产物有了四态 `task_status`，但 `batch_transcribe.py` 仍只看子进程退出码与 JSON/MD 是否齐全——一个转写出空文本（`needs_review`）的文件在批处理里仍是 `ok`，整个批次会被标成 `completed`。单文件状态和批次状态对不上，这是 v1.4 口径上的漏洞，列为 P1。
 
@@ -446,18 +468,18 @@ python tests/run_smoke.py` → **2 failures**（`no_duration` 找不到中文诊
 
 ```bash
 python -m compileall -q scripts tests adapters   # 含 adapters；跨 shell 可用；py_compile 的 *.py 通配在 Windows shell 下不展开
-# 十四套离线测试（零网络 / 零模型 / 零 GPU），顺序与 CI 一致
-for t in smoke transcribe_unit subs_unit batch_unit batch_status_unit ocr_unit merge_unit adapters_unit stream_unit frames_unit digest_unit online_unit status_unit subtitle_unit; do
+# 十六套离线测试（零网络 / 零模型 / 零 GPU），顺序与 CI 一致
+for t in smoke transcribe_unit subs_unit batch_unit batch_status_unit ocr_unit merge_unit adapters_unit stream_unit frames_unit digest_unit online_unit status_unit subtitle_unit skillmeta_unit v16_unit; do
   python "tests/run_$t.py"
 done
 # 真实 ffmpeg 媒体套件（需要本机 ffmpeg/ffprobe；没有则 SKIPPED）
 python tests/run_media_unit.py
 # Windows 必做：清空 UTF-8 变量再整轮跑一遍，避免「假绿」
-for t in smoke transcribe_unit subs_unit batch_unit batch_status_unit ocr_unit merge_unit adapters_unit stream_unit frames_unit digest_unit online_unit status_unit subtitle_unit; do
+for t in smoke transcribe_unit subs_unit batch_unit batch_status_unit ocr_unit merge_unit adapters_unit stream_unit frames_unit digest_unit online_unit status_unit subtitle_unit skillmeta_unit v16_unit; do
   env -u PYTHONUTF8 -u PYTHONIOENCODING python "tests/run_$t.py"
 done
 python scripts/qc_check.py "out/<配置>_<编号>.json" --json
 python scripts/check_env.py --json
 ```
 
-再核对：官方 `quick_validate.py` 通过 → 主文件行数 → README/SKILL 里的命令与脚本实参逐字一致 → 凭证扫描 0 命中 → 打包不含 `__pycache__` / `.pyc` → 推送后匿名可访问。
+再核对：官方 `quick_validate.py` 通过（v1.6 起它对平台写入的 `agent_created` 键报「不允许」，已知、不处理；真正起作用的是 `run_skillmeta_unit.py`）→ 主文件行数 → README/SKILL 里的命令与脚本实参逐字一致 → 凭证扫描 0 命中 → 打包不含 `__pycache__` / `.pyc` → 推送后匿名可访问。

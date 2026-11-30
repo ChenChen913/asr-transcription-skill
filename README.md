@@ -6,11 +6,11 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/python-3.13.x-3776ab.svg" alt="Python 3.13.x"></a>
   <img src="https://img.shields.io/badge/platform-Windows%2011%20%C2%B7%20verified-lightgrey.svg" alt="Platform: Windows 11, verified">
-  <img src="https://img.shields.io/badge/tests-2446%20offline%20%2B%20220%20ffmpeg%20assertions-brightgreen.svg" alt="2446 offline + 220 ffmpeg assertions">
+  <img src="https://img.shields.io/badge/tests-2581%20offline%20%2B%20220%20ffmpeg%20assertions-brightgreen.svg" alt="2581 offline + 220 ffmpeg assertions">
   <a href="https://github.com/ChenChen913/asr-transcription-skill/actions/workflows/tests.yml"><img src="https://github.com/ChenChen913/asr-transcription-skill/actions/workflows/tests.yml/badge.svg" alt="tests"></a>
 </p>
 
-给 Agent 加载的中文音视频转写技能包：**听**（语音转写）+ **看**（字幕轨抽取 / 画面 OCR）+ **互相校验**，并且能直接吃在线视频链接——先解析平台、只取需要的片段，不下载整片。附 2446 条离线断言 + 220 条真实 ffmpeg 媒体断言。
+给 Agent 加载的中文音视频转写技能包：**听**（语音转写）+ **看**（字幕轨抽取 / 画面 OCR）+ **互相校验**，并且能直接吃在线视频链接——先解析平台、只取需要的片段，不下载整片。附 2581 条离线断言 + 220 条真实 ffmpeg 媒体断言。
 
 > [!NOTE]
 > 本仓库由 AI 辅助开发，脚本与数字都经人工实测复核，过程记录在 [`ROADMAP.md`](ROADMAP.md)。未验证的平台不写成「已支持」，见[已知限制](#已知限制)。
@@ -169,7 +169,7 @@ flowchart LR
 | 模型 | 一个 CTranslate2 目录，含 5 个文件：`config.json` / `model.bin` / `preprocessor_config.json` / `tokenizer.json` / `vocabulary.json` |
 | 磁盘 | turbo 约 1.51 GiB、large-v3 约 2.88 GiB |
 
-模型权重**不在本仓库**，需要自己下载（Hugging Face 或镜像）。没有模型时，`check_env.py` 与十四套离线测试仍可运行。
+模型权重**不在本仓库**，需要自己下载（Hugging Face 或镜像）。没有模型时，`check_env.py` 与十六套离线测试仍可运行。
 
 ### 安装
 
@@ -258,7 +258,7 @@ python scripts/video_digest.py "https://www.yspapp.cn/6Ifc" --out-dir "digest" -
 | 抽帧 | 已自动化，需 FFmpeg | `scripts/frame_grab.py` |
 | 在线按需转写 | 已自动化 | `scripts/online_transcribe.py` |
 | 视频文稿/摘要编排 | 已自动化 | `scripts/video_digest.py` |
-| 回归测试 | 已自动化 | `tests/` 下十四套离线 + 一套真实 ffmpeg 媒体 |
+| 回归测试 | 已自动化 | `tests/` 下十六套离线 + 一套真实 ffmpeg 媒体 |
 | 抽音频、异源对照、差异对齐、精编、留痕 | Agent 工作流 | Skill 指导 Agent 调命令、判读结果；没有对应脚本 |
 | 首末段回听、建术语表、提供标准答案、商用许可核对 | 手动 | 需要人工判断 |
 
@@ -272,9 +272,12 @@ python scripts/video_digest.py "https://www.yspapp.cn/6Ifc" --out-dir "digest" -
 python scripts/extract_subs.py --input "01.mp4" --out-dir "out" --list   # 只列轨，不抽
 python scripts/extract_subs.py --input "01.mp4" --out-dir "out"          # 外挂 srt 优先，其次内嵌文本轨
 python scripts/extract_subs.py --input "01.mp4" --out-dir "out" --lang zh
+python scripts/extract_subs.py --input "https://www.bilibili.com/video/BV…" --out-dir "out" --list   # v1.6：平台链接直接给
 ```
 
 产物与转写**同 schema**（`out/01.json` + `out/01.md`），另存一份 `out/01.srt`，JSON 里 `"engine": "subtitle-track"`。只认**文本**轨：PGS / VobSub 这类图形轨会明确拒绝并提示需要 OCR，烧进画面的硬字幕不在此列。它会连容器时长一起 probe，所以外挂字幕只覆盖部分时长时不会把视频时长报短。退出码 `3` 表示一份都没抽出来，此时照常转写。
+
+平台链接（v1.6）走 `adapters/` 解析，把媒体流 URL 和**安全请求头**（UA / Referer，不含 Cookie）交给 ffprobe / ffmpeg，不再出现 `Invalid data found when processing input`；需要登录态的平台用 `--cookies` / `--cookies-from-browser`。只有整段下载一条路的链接（没有可 seek 的流）会被明确拒绝并提示先下载。JSON 的 `input` 块记录 `kind: url` 与原链接。注意：平台自带的字幕轨在多数平台的流里**并不存在**（它们是单独的字幕文件），所以这条路径更常见的结局是退出码 3 → 照常转写。
 
 > 字幕是字幕，不是逐字稿：作者会省语气词、合并长句、自带断句。产物 MD 头部写明这一点，`qc_check.py` 也会跳过字/段密度两条警告——但重叠、长间隙、片尾话术照旧检查。
 
@@ -323,6 +326,14 @@ python scripts/transcribe.py `
     --wav "01.wav" --model "<模型目录>" --out "out/01.json" --tag "01" `
     --device cuda --compute float16
 ```
+
+`--wav` 从 v1.6 起**不只吃 WAV**：本地视频 / 音频容器会用 ffmpeg 解成 16 kHz WAV 到临时目录（跑完即删，`--keep-audio` 保留；缺 ffmpeg 退出 2），`http(s)` 链接走 `adapters/` 解析后整段取流（超过 1800 s 单窗口上限退出 2 并提示改用 `online_transcribe.py`）。输入种类记在 JSON 的 `input` 块（`wav` / `decoded` / `url`），链接输入的取流时间轴并入 `task_status`：不可靠 → `needs_review`，有缺失 → `partial`。
+
+纯 CPU（手机 proot / 无显卡机器）从 v1.6 起有默认参数档：不写 `--beam-size` 时 CPU 用 `beam_size=1`（GPU 仍是 5），JSON 里 `params.beam_size` 是实际值、`params.beam_size_source` 写明来源（`explicit` / `cpu-default` / `gpu-default`），GPU 失败回退到 CPU 时同样换成 CPU 默认档。
+
+文本后处理（`scripts/text_norm.py`，v1.6）：中文输出默认**繁→简逐字归一**（`--no-simplified` 关闭）；原文每百字标点 < 1 个时自动走**规则补全**（只在句末加 `。` / `？`、常见连词前加 `，`，`--punct auto|rule|off`），报告写在 `text_norm`。它不是模型判断，是为了让抽取式摘要不至于把整篇当成一句。
+
+专有名词：`--vocab 术语.txt`（每行一个，`#` 注释）会以「专有名词：…。」追加进 `initial_prompt`，`params.vocab` 记录条数。**只是提示，不保证写对**；赣州 → 干州这类错，先靠它，再靠人工抽听。
 
 回退有前提：只有错误信息命中 `cuda / cublas / cudnn / cudart / nvml / gpu / out of memory / no kernel image` 才换 CPU。模型文件损坏、音频解不出、参数不合法不回退——换 CPU 一样失败，回退只会把真正的错误埋掉。禁用回退用 `--no-fallback`。
 
@@ -557,7 +568,11 @@ python scripts/to_subtitle.py "out/01.json" --force          # 覆盖已存在�
 | `duration` | 音频时长（秒） |
 | `segments[]` | 每段 `s` / `e` / `t`，即起止秒与文本 |
 | `stats` | `chars_per_min` / `segs_per_min` / `punct_per_100` / `max_gap_s` / `tail_gap_s` |
-| `load_s` / `asr_s` / `rtf_x` | 加载耗时 / 纯推理耗时 / 实时倍率。`asr_s` 不含加载 |
+| `load_s` / `asr_s` / `rtf_x` | 加载耗时 / 纯推理耗时 / 实时倍率，**越大越快**（`duration / asr_s`；同一 20 s 音频 GPU 约 11×、CPU 约 3.4×）。`asr_s` 不含加载 |
+| `input` | v1.6：输入是什么——`{"kind":"wav"}` / `{"kind":"decoded","source":…}` / `{"kind":"url","url":…,"platform":…,"method":…,"source_duration":…,"timeline":…}` |
+| `params.beam_size` / `params.beam_size_source` | v1.6：实际束宽与来源（`explicit` / `cpu-default` / `gpu-default`） |
+| `params.vocab` / `params.simplified` / `params.punct` | v1.6：术语表条数、是否繁→简、标点策略 |
+| `text_norm` | v1.6：`simplified_chars` / `punct` / `commas_added` / `raw_punct_per_100` / `applied` / `rule_punctuated`——文本后处理做了什么，没做就写 `punct: none` |
 | `fallback` / `fallback_load_s` | 非空表示回退过，含原始异常；后者是失败那次已完成的加载耗时 |
 | `error` | 失败原因，成功时为 `null` |
 | `task_status` / `task_reasons` | 任务是否真的完成（`completed` / `partial` / `needs_review` / `failed`）与原因；见[任务状态与字幕导出](#任务状态与字幕导出) |
@@ -597,7 +612,7 @@ python scripts/to_subtitle.py "out/01.json" --force          # 覆盖已存在�
 
 | 参数 | 默认 | 说明 |
 |---|---|---|
-| `--input` | 必填 | 一个或多个媒体文件 / 目录 |
+| `--input` | 必填 | 一个或多个媒体文件 / 目录 / `http(s)` 视频链接（v1.6） |
 | `--out-dir` | 必填 | 产物目录（`<key>.json` / `.md` / `.srt`） |
 | `--stream` | 自动 | 取第 N 条字幕流（从 0 数，按人眼顺序） |
 | `--lang` | 自动 | 只接受该语言的文本轨；找不到就拒绝，**不静默换轨** |
@@ -607,6 +622,7 @@ python scripts/to_subtitle.py "out/01.json" --force          # 覆盖已存在�
 | `--force` | 关 | 已有产物也重抽 |
 | `--timeout` | `120` | 单次 ffmpeg / ffprobe 超时，秒 |
 | `--ffmpeg` / `--ffprobe` | PATH | 指定可执行文件 |
+| `--cookies` / `--cookies-from-browser` | 无 | v1.6：链接输入需要登录态时用；只传路径，不打印 |
 
 ### ocr_subs.py
 
@@ -640,14 +656,20 @@ python scripts/to_subtitle.py "out/01.json" --force          # 覆盖已存在�
 
 | 参数 | 默认 | 说明 |
 |---|---|---|
-| `--wav` | 必填 | 16 kHz 单声道 PCM WAV |
+| `--wav` | 必填 | 16 kHz 单声道 PCM WAV；v1.6 起也接受本地视频/音频文件（ffmpeg 解码）与 `http(s)` 链接（整段取流，≤ 1800 s） |
 | `--model` | 必填 | CTranslate2 目录（5 个文件） |
 | `--out` | 必填 | 输出 `.json` 路径；`.md` 写在旁边 |
 | `--tag` | 空 | 任务标识，缺省取输出文件名 |
 | `--device` | `cuda` | `cuda` 或 `cpu` |
 | `--compute` | 自动 | `cuda` 下 `float16`，`cpu` 下 `int8` |
 | `--language` | `zh` | 识别语言 |
-| `--beam-size` | `5` | 束搜索宽度 |
+| `--beam-size` | 自动 | v1.6：不写则 `cuda` 用 5、`cpu` 用 1（纯 CPU 默认档）；写了以写的为准 |
+| `--vocab` | 无 | v1.6：术语表文本文件，每行一个（`#` 为注释），注入 `initial_prompt`；最多 200 条 |
+| `--punct` | `auto` | v1.6：`auto` 原文无标点时规则补全 / `rule` 强制 / `off` 关闭 |
+| `--no-simplified` | 关 | v1.6：不做繁→简归一 |
+| `--ffmpeg` | PATH | v1.6：非 WAV / 链接输入的解码器路径 |
+| `--keep-audio` | 关 | v1.6：保留下来的 16 kHz 临时 WAV |
+| `--cookies` / `--cookies-from-browser` | 无 | v1.6：链接输入需要登录态时用 |
 | `--min-silence` | `300` | VAD（语音活动检测）最小静音，毫秒 |
 | `--no-vad` | 关 | 关闭 VAD |
 | `--no-prompt` | 关 | 关闭 `initial_prompt`。**只用于消融，不要用于生产**：关掉后标点密度几乎归零 |
@@ -679,6 +701,22 @@ python scripts/to_subtitle.py "out/01.json" --force          # 覆盖已存在�
 | `qc_check.py --json` | 关 | 机器可读输出 |
 | `check_env.py --models` | 无 | 要核验的模型目录，可多个 |
 | `check_env.py --json` | 关 | 机器可读输出 |
+| `check_env.py --infer-model` | 无 | v1.6：加载该模型并真跑一次 1 s 音频推理（CUDA 下自动套用 DLL 目录修复） |
+
+`check_env.py` 自 v1.6 起**真跑探针**：用 ffmpeg 渲染 0.3 s 正弦波、再用 ffprobe 读回来，失败即 `[FAIL]`——`ffmpeg -version` 有输出不等于能解码（ARM 手机 proot 环境里假 ffprobe 就能通过版本检查）。没有 NVIDIA CUDA 的机器上 GPU 段静默，只提示 CPU-only 可用，不再打三条警告。`ffmpeg_probe` / `infer_probe`（可选）都写进 `--json`。
+
+### cleanup.py（v1.6）
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `--yes` | 关 | 真删；**默认只列不删**（dry-run） |
+| `--dirs` | 无 | 扫这些目录**一层**内的 `*.part` / `*.tmp` / `*.lock` |
+| `--wav` | 关 | 连 `--dirs` 下的 `*.wav` 一起列 |
+| `--pycache` | 关 | 连仓库内 `__pycache__` 一起列 |
+| `--model-dir` | 无 | 显式指定才删模型目录；必须含 `model.bin` + `config.json`，盘符根 / 家目录 / 仓库 / 临时根一律拒绝 |
+| `--json` | 关 | 机器可读输出 |
+
+永远只碰四类：本工具的临时目录（`%TEMP%/asr_window_*` 等）、`--dirs` 下的 scratch 文件、`--pycache`、显式给的模型目录。**不碰 pip 包、pip/HF 缓存、任何不在清单里的路径**；有拒绝项时退出码 2。
 
 ### 在线脚本（probe_media / media_stream / frame_grab / online_transcribe / video_digest）
 
@@ -754,7 +792,7 @@ python scripts/to_subtitle.py "out/01.json" --force          # 覆盖已存在�
 
 ```text
 asr-transcription/
-├── SKILL.md                  # 主文件（175 行）：触发条件 + 本地/在线双流程 + 路由表 + 三条铁律
+├── SKILL.md                  # 主文件（179 行）：触发条件 + 本地/在线双流程 + 路由表 + 三条铁律
 ├── README.md / README_EN.md  # 本文件与英文版
 ├── ROADMAP.md                # 版本记录、条件触发项、红线、维护自检
 ├── NOTICE.md                 # 授权范围与第三方归属声明
@@ -793,10 +831,12 @@ asr-transcription/
 │   ├── extract_subs.py       # 看：抽文本字幕轨，产出同 schema 的 JSON + MD
 │   ├── ocr_subs.py           # 看：画面硬字幕 OCR（PP-OCR，逐帧读下半幅）
 │   ├── merge_sources.py      # 听看互校，只列不一致的段落
-│   ├── transcribe.py         # 听：转写，产出 JSON + MD
+│   ├── transcribe.py         # 听：转写，产出 JSON + MD（v1.6：视频/链接输入、CPU 默认档、术语表）
+│   ├── text_norm.py          # v1.6：繁→简逐字表（手写 616 条）+ 规则标点，只对中文、只补句末与连词
 │   ├── batch_transcribe.py   # 串行批处理
 │   ├── qc_check.py           # 输入校验 + 四项粗筛 + 三查（含窗口口径）
-│   ├── check_env.py          # 只读环境自检
+│   ├── check_env.py          # 只读环境自检（v1.6：真跑 ffmpeg 探针、可选真推理、CPU-only 静默）
+│   ├── cleanup.py            # v1.6：清理本工具的临时目录/scratch/显式模型目录，默认 dry-run
 │   ├── probe_media.py        # 在线：只解析，下载量为零
 │   ├── media_stream.py       # 在线：按窗口取音频 / 单帧，不落整片
 │   ├── frame_grab.py         # 抽帧：时间点/间隔/数量/场景 + 去重 + 索引
@@ -804,8 +844,9 @@ asr-transcription/
 │   ├── video_digest.py       # 编排：文字优先 → ASR → 抽帧 → 摘要 → 质检
 │   ├── task_status.py        # 共享四态任务状态（completed/partial/needs_review/failed）
 │   └── to_subtitle.py        # 从已有 JSON 导出 SRT / VTT，不重跑 ASR、不改原 JSON
-├── tests/                    # 十四套零依赖离线测试（2446 条）+ 一套需 ffmpeg 的真实媒体测试（220 条）
+├── tests/                    # 十六套零依赖离线测试（2581 条）+ 一套需 ffmpeg 的真实媒体测试（220 条）
 └── docs/
+    ├── 实测报告_20261130_新闻周刊.md  # v1.6：ARM 手机 proot 纯 CPU 实测与问题清单（PR #2，v1.6 据此修复）
     ├── 转写经验_通用版.md      # 未拆分的完整原文；与 references 冲突时以 references 为准
     ├── 字幕识别与OCR_调研与设计.md  # 三条通路与实测数据；字幕轨 → v0.6，硬字幕 → v0.7
     ├── 参考项目评估_native-subtitle-quote-image.md  # 上游项目可移植技术评估（字幕带定位、帧差异度）
@@ -834,6 +875,8 @@ python tests/run_digest_unit.py      # 字幕解析、覆盖率评估、摘要�
 python tests/run_online_unit.py      # 在线按需转写：窗口规划、任务状态、时间轴汇总
 python tests/run_status_unit.py      # task_status 词表与各脚本 judge_task 矩阵
 python tests/run_subtitle_unit.py    # JSON→SRT/VTT：毫秒取整、坏段跳过、不覆盖、不改源
+python tests/run_skillmeta_unit.py   # SKILL.md frontmatter：无引号值不得含 ": "、description ≤ 1024、可被 YAML 解析
+python tests/run_v16_unit.py         # v1.6：繁简/标点、CPU 默认 beam、术语表、视频/链接输入、extract_subs 链接、check_env 探针、cleanup 拒绝规则
 python tests/run_media_unit.py       # 需要本机 ffmpeg：真实 TS/fMP4 清单的 discontinuity、缺失分片、SRT/VTT 解析
 ```
 
@@ -854,11 +897,15 @@ python tests/run_media_unit.py       # 需要本机 ffmpeg：真实 TS/fMP4 清�
 53 assertions, 0 failures.
 46 assertions, 0 failures.
 69 assertions, 0 failures.
+21 assertions, 0 failures.   （run_skillmeta_unit.py）
+114 assertions, 0 failures.  （run_v16_unit.py；有 ffmpeg 时多跑真实解码/探针用例）
 220 assertions, 0 failures.   （run_media_unit.py，真实 ffmpeg 媒体）
-（离线十四套合计 2446 条；加媒体套件 2666 条；0 failures）
+（离线十六套合计 2581 条；加媒体套件 2801 条；0 failures）
 ```
 
-离线十四套都不需要网络、模型、GPU 或 ffmpeg。批处理的端到端用例用一个假 `transcribe.py` 驱动 `main()`，覆盖成功、失败、跳过、修复后重试、半成品产物；`run_batch_status_unit.py` 用同一个假驱动跑完场景 A–H 后直接断言 `_batch/summary.json`（全部正常 / 单文件 needs_review / 部分失败 / 原因保留 / 全部失败 / 中途中断 / 历史 JSON / 产物不完整）；字幕单测把 `ffprobe` 指向不存在的程序，验证外挂字幕在无探针时仍能成稿；OCR、互校、五个在线套件只测纯函数或 mock 掉 HTTP/ffmpeg，所以装不装 OCR 运行时、有没有 yt-dlp 都能跑；`run_subtitle_unit.py` 连源 JSON 的 sha256 都检查，确认导出不会改原件。
+`run_skillmeta_unit.py` 是 v1.6 加的回归：SKILL.md 的 `description` 曾因为无引号值里带 `video links: resolving` 被当成嵌套映射，整份 frontmatter 报 `mapping values are not allowed in this context`，Skill 静默不加载（PR #1 加引号修复）。套件对 `8e3a5a1` 的旧版 SKILL.md 会精确复现这个错误。`run_v16_unit.py` 不联网、不装模型；平台链接用 mock 的 `media_stream.probe` 验证「流 URL + 安全请求头」的装配，真平台只在本地预发布时手动跑。
+
+离线十六套都不需要网络、模型、GPU 或 ffmpeg。批处理的端到端用例用一个假 `transcribe.py` 驱动 `main()`，覆盖成功、失败、跳过、修复后重试、半成品产物；`run_batch_status_unit.py` 用同一个假驱动跑完场景 A–H 后直接断言 `_batch/summary.json`（全部正常 / 单文件 needs_review / 部分失败 / 原因保留 / 全部失败 / 中途中断 / 历史 JSON / 产物不完整）；字幕单测把 `ffprobe` 指向不存在的程序，验证外挂字幕在无探针时仍能成稿；OCR、互校、五个在线套件只测纯函数或 mock 掉 HTTP/ffmpeg，所以装不装 OCR 运行时、有没有 yt-dlp 都能跑；`run_subtitle_unit.py` 连源 JSON 的 sha256 都检查，确认导出不会改原件。
 
 `run_media_unit.py` 是另一层：用 ffmpeg 现场生成带 `EXT-X-DISCONTINUITY` 的 TS（AAC 48 kHz 单声道 → 44.1 kHz 立体声，PTS 重置）与 fMP4（`EXT-X-MAP` 变更）清单，经本机回环 HTTP 由 `media_stream.fetch_audio` 真实解码，按每段不同频率的音频核对时间轴位置；缺失 / 损坏分片走到 `online_transcribe` 汇总与 `qc_check`。其中 ASR 一步是假模型（MOCK），**不是在线平台验证**；没有 ffmpeg 时打印 `SKIPPED` 并退出 0。
 
@@ -878,7 +925,7 @@ python tests/run_smoke.py
 1. **不破坏 `--json` 现有键**：`error` / `red` / `warn` / `duration` / `has_timestamps` / `note` 与全部指标键保留，新字段只能是附加。
 2. **不引入硬依赖、不联网、不上传素材**：测试必须零依赖、可离线重复。yt-dlp 是**可选外部工具**，不是硬依赖；`adapters/` 与在线测试都不联网。
 3. **不放音频、模型权重、逐字稿、凭据或本机绝对路径进仓库**。
-4. **`SKILL.md` 保持精简**（现已 175 行）：新增细节下放 `references/`，架构说明放 `README.md`，版本规划放 `ROADMAP.md`。
+4. **`SKILL.md` 保持精简**（现已 179 行）：新增细节下放 `references/`，架构说明放 `README.md`，版本规划放 `ROADMAP.md`。
 5. **ERROR ≠ 判错**：ERROR 是输入数据问题，RED 是需人工复核。两者都不能写成「稿子转错了」。
 
 细节见 [`ROADMAP.md`](ROADMAP.md) 第三节与 [`references/08-methodology.md`](references/08-methodology.md)。
@@ -907,7 +954,7 @@ A：v0.5.1 已修。现在 `--force` 会把 JSON 和 MD 一起改名成 `.prev`�
 A：不能。准确率要有真人逐字校对的标准答案做分母。没有就只报「两边哪里不一样」加人工抽听。画面字幕 OCR 只能当旁证，不能当逐字真值。
 
 **Q：支持 mp3 / m4a 吗？**
-A：看走哪条路径。单条 `transcribe.py` 只吃 16 kHz 单声道 WAV，要先用 `ffmpeg -i in.m4a -vn -ac 1 -ar 16000 -c:a pcm_s16le out.wav` 转一道；`batch_transcribe.py` 从 v1.3 起会把匹配到的 `.m4a/.mp3/.mp4/.mov/.mkv/.flac` 自动解成这种 WAV（缓存在 `_batch/audio/`，重跑复用），所以 `--pattern "*.m4a"` 在批量里可用。只有匹配到非 WAV 却没装 ffmpeg 时，批处理才会在开跑前以退出码 2 停下。
+A：看走哪条路径。v1.6 起单条 `transcribe.py --wav` 直接接受 `.m4a/.mp3/.mp4/.mov/.mkv` 等本地容器（ffmpeg 解到临时目录，跑完即删）与 `http(s)` 链接；`batch_transcribe.py` 从 v1.3 起会把匹配到的非 WAV 自动解成 16 kHz WAV（缓存在 `_batch/audio/`，重跑复用），所以 `--pattern "*.m4a"` 在批量里可用。只有匹配到非 WAV 却没装 ffmpeg 时，才会在开跑前以退出码 2 停下。
 
 **Q：解析失败了，是不是视频没了？**
 
@@ -925,9 +972,10 @@ A：默认不会。probe_media 只解析；online_transcribe.py 只取 --start/-
 | 环境 | 状态 | 说明 |
 |---|---|---|
 | Windows 11 + Python 3.13 + NVIDIA GPU（CUDA 12.x / cuDNN 9，≥ 8 GB 显存） | **已实测** | 全部脚本、主力链路、质检回归均在此配置跑通 |
-| 同机纯 CPU（`--device cpu --compute int8`） | **已实测单条与批量** | 速度约 2.6–2.9×；质检回归集以 GPU 批次为主 |
+| 同机纯 CPU（`--device cpu --compute int8`） | **已实测单条与批量** | 速度约 2.6–2.9×（turbo，默认 beam 自 v1.6 为 1）；质检回归集以 GPU 批次为主 |
+| ARM 手机 proot 纯 CPU（small 模型） | **社区实测一次**（PR #2，`docs/实测报告_20261130_新闻周刊.md`） | 180 s 音频 354 s；v1.6 据此补了标点/繁简、CPU 默认档、check_env 真探针。**不是本仓库维护者的验证环境** |
 | Windows 10 / 其他 NVIDIA 显卡 / 显存 < 6 GB | 未验证 | 按 `references/06-environment.md` 自行复核；显存不足改用 turbo 或 CPU |
-| Linux / macOS / AMD / Intel GPU | 未验证，不建议照抄 | DLL 目录、PowerShell 示例、用户级 `site-packages` 路径都是 Windows 特定 |
+| Linux / macOS / AMD / Intel GPU | 未验证，不建议照抄 | DLL 目录、PowerShell 示例、用户级 `site-packages` 路径都是 Windows 特定；v1.6 起 `check_env.py` 的磁盘根目录与 CPU-only 分支已不再假设 Windows |
 | Python 3.14 / PyAV 19 / torch 系大模型 | 不在支持范围 | 版本锁见 `references/03-parameters.md` |
 
 ### 在线平台支持
@@ -1077,7 +1125,7 @@ python scripts/ocr_subs.py --input p1.mp4 p2.mp4 --out-dir out --language zh
 
 - **报问题、提需求**：到 [Issues](https://github.com/ChenChen913/asr-transcription-skill/issues)。请附命令、退出码、错误原文，以及 `check_env.py` 的输出（去掉本机路径）。
 - **PR**：欢迎，但没有固定流程，也不保证及时处理。改动前先开 Issue 说清要解决什么，避免大改被拒。
-- **提交前**：十四套离线测试全绿，并在清空 `PYTHONUTF8` / `PYTHONIOENCODING` 的环境复跑一遍；有 ffmpeg 的机器再跑一遍 `run_media_unit.py`（见[开发](#开发)）。
+- **提交前**：十六套离线测试全绿，并在清空 `PYTHONUTF8` / `PYTHONIOENCODING` 的环境复跑一遍；有 ffmpeg 的机器再跑一遍 `run_media_unit.py`（见[开发](#开发)）。
 - **不要提交**：模型权重、音频素材、逐字稿、凭据、本机绝对路径。
 - **不要为了接更多模型而加功能**。这个仓库的目标是转写质量与可靠工作流，不是模型数量。
 

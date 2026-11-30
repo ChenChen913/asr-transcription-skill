@@ -24,6 +24,12 @@ the same shape and the same rounding from both producers.
 
 Exit codes: 0 at least one script produced | 2 bad usage / unusable input |
 3 nothing produced (no text track, bitmap only, or extraction failed).
+
+Input (v1.6): besides files and folders, `--input` takes http(s) links. A link
+is resolved through adapters/ (the same probe_media.py uses) and the stream
+URL plus its request headers are handed to ffprobe/ffmpeg, so a platform
+short link no longer dies with "Invalid data found when processing input".
+Nothing is downloaded whole: ffmpeg reads the HLS/direct stream itself.
 """
 import argparse
 import json
@@ -39,6 +45,13 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 import task_status as tasks  # noqa: E402
+
+# http(s) inputs resolved in this process: stream URL -> request headers and
+# the original link it came from (used for the output key and the console).
+INPUT_HEADERS = {}
+INPUT_ALIASES = {}
+LINK_INFO = {}
+URL_RE = re.compile(r"^https?://", re.I)
 
 # Below this share of the duration the track is a partial script, not a full
 # one (songs, silent stretches and missing cues leave real holes).
@@ -89,6 +102,67 @@ def run(cmd, timeout):
             p.stderr.decode("utf-8", "replace"))
 
 
+def input_args(path):
+    """ffmpeg input options for `path` (headers for a resolved link)."""
+    headers = INPUT_HEADERS.get(path)
+    if not headers:
+        return []
+    return ["-headers", "".join("%s: %s\r\n" % kv for kv in headers.items())]
+
+
+def display_name(path):
+    """What to call this input in console/JSON: the original link if it is one."""
+    alias = INPUT_ALIASES.get(path)
+    return os.path.basename(alias or path) or (alias or path)
+
+
+def resolve_link(url, opts=None):
+    """(stream_url, info, error). Platform link -> what ffprobe can open.
+
+    Uses adapters/ exactly like probe_media.py, so cookies / defn / yt-dlp
+    availability behave the same. Routing mirrors media_stream._route for a
+    video: an HLS master playlist (ffprobe lists its EXT-X-MEDIA subtitle
+    renditions) or a progressive/dash http URL plus the safe headers the
+    adapter allows (UA/Referer only, never Cookie). A link whose only route
+    is a whole-file yt-dlp download is refused with a clear message instead
+    of handing ffmpeg a web page.
+    """
+    import media_stream as ms
+    from adapters import base, net, registry
+    try:
+        info = ms.probe(url, registry.merge_opts(opts or {}))
+    except Exception as exc:
+        return None, None, "%s: %s" % (type(exc).__name__, base.redact(str(exc), 240))
+    info = base.normalize(info)
+    if not base.is_usable(info):
+        return None, info, base.redact(info.get("error") or
+                                       (info.get("status_label") or "unusable"), 240)
+    playlist = info.get("playlist") or {}
+    extra = info.get("extra") or {}
+    if playlist.get("type") == "hls" and playlist.get("url"):
+        stream, headers = playlist["url"], ms._headers_of(playlist, extra)
+    else:
+        entry = ((extra.get("ytdlp") or {}).get("direct_video")
+                 or (extra.get("ytdlp") or {}).get("direct_audio"))
+        if entry and entry.get("url"):
+            headers = {"User-Agent": net.DEFAULT_UA}
+            headers.update(entry.get("http_headers") or {})
+            stream = entry["url"]
+        elif playlist.get("type") in ("http", "direct", "dash") and playlist.get("url"):
+            stream, headers = playlist["url"], ms._headers_of(playlist, extra)
+        else:
+            return None, info, ("no seekable stream: this link only offers a whole-file "
+                                "yt-dlp download (platform %s); download it first, then "
+                                "run extract_subs on the file" % info.get("platform"))
+    info["input"] = {"kind": "url", "url": url, "platform": info.get("platform"),
+                     "title": info.get("title"), "method": playlist.get("type"),
+                     "warnings": list(info.get("warnings") or [])}
+    INPUT_HEADERS[stream] = headers
+    INPUT_ALIASES[stream] = url
+    LINK_INFO[stream] = info
+    return stream, info, None
+
+
 def probe(path, ffprobe, timeout):
     """Container duration + every subtitle stream, with its global index.
 
@@ -96,7 +170,7 @@ def probe(path, ffprobe, timeout):
     the per-type ordering is kept separately for --stream, because "the second
     subtitle track" is how a human counts them.
     """
-    cmd = [ffprobe, "-v", "error", "-show_entries",
+    cmd = [ffprobe, "-v", "error"] + input_args(path) + ["-show_entries",
            "format=duration:stream=index,codec_type,codec_name"
            ":stream_tags=language,title", "-of", "json", path]
     rc, out, err = run(cmd, timeout)
@@ -385,8 +459,8 @@ def to_srt_text(src_path, ffmpeg, timeout):
 
 
 def extract_track(path, track, out_srt, ffmpeg, timeout):
-    rc, _, err = run([ffmpeg, "-y", "-v", "error", "-i", path,
-                      "-map", "0:%d" % track["index"], "-c:s", "srt",
+    rc, _, err = run([ffmpeg, "-y", "-v", "error"] + input_args(path) +
+                     ["-i", path, "-map", "0:%d" % track["index"], "-c:s", "srt",
                       "-f", "srt", out_srt], timeout)
     if rc != 0:
         return "ffmpeg could not extract stream #%d (%s): %s" % (
@@ -464,7 +538,7 @@ def process_one(path, opts):
     """Return a record dict; never raises for expected failures."""
     rec = {"src": path, "status": "failed", "reason": "", "segments": 0,
            "chars": 0, "source": "", "out_json": ""}
-    if not os.path.isfile(path):
+    if not (os.path.isfile(path) or path in INPUT_HEADERS):
         rec["reason"] = "input not found"
         return rec
 
@@ -514,7 +588,9 @@ def process_one(path, opts):
                           "title": track["title"]}),
         "sidecar": os.path.basename(sidecar) if sidecar else None,
         "source_label": label,
-        "device": "none", "compute": "none", "wav": os.path.basename(path),
+        "device": "none", "compute": "none", "wav": display_name(path),
+        "input": (LINK_INFO.get(path, {}).get("input") or {"kind": "url", "url": INPUT_ALIASES.get(path)})
+                  if path in INPUT_HEADERS else {"kind": "file"},
         "duration": round(duration, 2), "duration_source": duration_source,
         "language": (lang_of(track) if track else "und"),
         "params": {"extractor": "ffmpeg -c:s srt", "timeline": "as-authored"},
@@ -563,7 +639,7 @@ def main():
         description="Extract embedded text subtitles (or a sidecar .srt) into "
                     "the same JSON + MD schema as transcribe.py.")
     ap.add_argument("--input", nargs="+", required=True,
-                    help="media file(s) or folder(s)")
+                    help="media file(s), folder(s), or http(s) video link(s)")
     ap.add_argument("--out-dir", required=True, help="where <key>.json/.md/.srt go")
     ap.add_argument("--stream", type=int, default=None,
                     help="pick the N-th subtitle stream (0-based, as a human counts them)")
@@ -578,6 +654,9 @@ def main():
     ap.add_argument("--timeout", type=int, default=120, help="per ffmpeg/ffprobe call, seconds")
     ap.add_argument("--ffmpeg", default="ffmpeg")
     ap.add_argument("--ffprobe", default="ffprobe")
+    ap.add_argument("--cookies", default=None,
+                    help="cookie file for a link that needs login (not printed)")
+    ap.add_argument("--cookies-from-browser", default=None, metavar="BROWSER")
     a = ap.parse_args()
 
     if not a.list:
@@ -586,10 +665,30 @@ def main():
                 print("[ERROR] %s not found on PATH; pass --ffmpeg/--ffprobe" % tool)
                 sys.exit(2)
 
-    files = collect(a.input, a.recursive)
+    links = [u for u in a.input if URL_RE.match(u)]
+    link_opts = {"cookies": a.cookies, "cookies_from_browser": a.cookies_from_browser,
+                 "ffmpeg": a.ffmpeg}
+    link_errors = []
+    resolved = []
+    for url in links:
+        stream, info, err = resolve_link(url, link_opts)
+        if err:
+            link_errors.append((url, err))
+            continue
+        resolved.append((url, stream, info))
+    files = collect([u for u in a.input if not URL_RE.match(u)], a.recursive)
+    seen = set(os.path.realpath(f) for f in files)
+    for _url, stream, _info in resolved:
+        if stream not in seen:
+            seen.add(stream)
+            files.append(stream)
     if not files:
         print("[ERROR] no input file matched: %s" % ", ".join(a.input))
+        for url, err in link_errors:
+            print("  link %s: %s" % (url, err))
         sys.exit(2)
+    for url, err in link_errors:
+        print("[WARN] link not usable, skipped: %s\n       %s" % (url, err), file=sys.stderr)
     if not a.list:
         try:
             os.makedirs(a.out_dir, exist_ok=True)
@@ -599,7 +698,7 @@ def main():
 
     if a.list:
         for f in files:
-            print(f)
+            print(INPUT_ALIASES.get(f, f))
             try:
                 info = probe(f, a.ffprobe, a.timeout)
             except RuntimeError as exc:
@@ -620,7 +719,8 @@ def main():
     out_real = os.path.realpath(a.out_dir)
 
     def key_of(path):
-        stem = os.path.splitext(os.path.basename(path))[0]
+        stem = os.path.splitext(display_name(path))[0]
+        stem = stem.split("?", 1)[0].rstrip("/")
         return re.sub(r'[<>:"|?*\\]', "_", stem).strip().rstrip(".") or "clip"
 
     opts = {"out_dir": a.out_dir, "stream": a.stream, "lang": a.lang,
@@ -636,7 +736,7 @@ def main():
             continue
         rec = process_one(f, opts)
         records.append(rec)
-        name = os.path.basename(f)
+        name = display_name(f)
         if len(name) > 38:
             name = name[:35] + "..."
         if rec["status"] == "ok":

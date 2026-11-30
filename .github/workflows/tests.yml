@@ -22,9 +22,10 @@ jobs:
         run: python -m compileall -q scripts tests adapters
 
       # No pip install, no model, no GPU, no network: that is the point of
-      # these fourteen suites. check_env.py is not run because a CI box has no GPU
+      # these sixteen suites. check_env.py is not run because a CI box has no GPU
       # and no model, so exit 1 there would be correct but useless. The online
       # suites mock HTTP/ffmpeg, so yt-dlp and ffmpeg are not required either.
+      # run_v16_unit.py's real decode/probe cases simply skip without ffmpeg.
       - name: Offline suites
         run: |
           python tests/run_smoke.py
@@ -41,6 +42,8 @@ jobs:
           python tests/run_online_unit.py
           python tests/run_status_unit.py
           python tests/run_subtitle_unit.py
+          python tests/run_skillmeta_unit.py
+          python tests/run_v16_unit.py
 
       # Real ffmpeg media (HLS discontinuity, missing segments, SRT/VTT parse).
       # windows-latest has no ffmpeg, so this prints a loud SKIPPED line and

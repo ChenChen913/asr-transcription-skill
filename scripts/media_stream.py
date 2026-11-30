@@ -405,6 +405,15 @@ def _decode_to_wav(source, out_wav, opts, start=0.0, duration=None,
         raise StreamError("ffmpeg 没有产出有效 WAV")
 
 
+def decode_file(path, out_wav, opts=None, start=0.0, duration=None):
+    """Public helper: decode a LOCAL media file (any container ffmpeg reads)
+    into a 16 kHz mono WAV. Used by transcribe.py so a video can be handed
+    to it directly instead of going through batch_transcribe.py first."""
+    if not os.path.isfile(path):
+        raise StreamError("本地文件不存在：%s" % path)
+    _decode_to_wav(path, out_wav, _opts(opts), start=start, duration=duration)
+
+
 def _decode_parts_to_window(parts, start, end, opts, tmpdir, out_wav):
     """Decode each contiguous run and lay it back onto the requested timeline.
 

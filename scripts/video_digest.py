@@ -54,6 +54,7 @@ import media_stream as ms          # noqa: E402
 import online_transcribe as ot     # noqa: E402
 import qc_check as qc              # noqa: E402
 import task_status as tasks        # noqa: E402
+import text_norm as tn            # noqa: E402
 import transcribe as tr            # noqa: E402
 from adapters import base, net, registry, tools  # noqa: E402
 
@@ -748,17 +749,22 @@ def run_asr(info, args, opts, out_dir, start, end, duration):
         raise DigestError("需要 ASR 但没给 --model（模型目录）")
     chunk = min(max(args.chunk, 10.0), ot.MAX_CHUNK)
     windows = ot.plan_windows(start, end, chunk, duration)
-    prompt = None if args.no_prompt else tr.DEFAULT_PROMPT
-    audio_dir = tempfile.mkdtemp(prefix="digest_audio_")
+    beam_size, beam_source = tr.resolve_beam_size(args.beam_size, args.device)
     asr_ns = argparse.Namespace(
         model=args.model, device=args.device,
         compute=args.compute or ("float16" if args.device == "cuda" else "int8"),
         cpu_threads=args.cpu_threads, no_fallback=args.no_fallback,
-        language=args.language, beam_size=args.beam_size, no_vad=args.no_vad,
+        language=args.language, beam_size=beam_size, no_vad=args.no_vad,
         min_silence=args.min_silence,
         hallucination_silence_threshold=args.hallucination_silence_threshold,
         no_prompt=args.no_prompt, chunk=chunk, keep_audio=False,
-        tag=args.tag or "digest", out=os.path.join(out_dir, "transcript.json"))
+        tag=args.tag or "digest", out=os.path.join(out_dir, "transcript.json"),
+        vocab=getattr(args, "vocab", None), punct=getattr(args, "punct", "auto"),
+        no_simplified=getattr(args, "no_simplified", False),
+        beam_size_source=beam_source)
+    prompt, asr_ns.vocab_info = tr.build_prompt(asr_ns)
+    args.beam_size = beam_size
+    audio_dir = tempfile.mkdtemp(prefix="digest_audio_")
     try:
         result = ot.run_windows(info, windows, asr_ns, opts, audio_dir, prompt)
     except ot.JobError as exc:
@@ -782,6 +788,13 @@ def run_asr(info, args, opts, out_dir, start, end, duration):
           "- 来源: %s | %s\n\n"
           % (info.get("platform_label") or info.get("platform"),
              info.get("title") or info.get("url"))]
+    norm = data.get("text_norm") or {}
+    if norm.get("simplified_chars") or norm.get("punct") == "rule":
+        md.append("- 文本: %s\n" % tn.note(norm))
+    if (data["params"].get("vocab") or {}).get("terms"):
+        md.append("- 术语表: %s（%d 条，已注入提示词；仅作提示，不保证写对）\n"
+                  % (data["params"]["vocab"]["file"], data["params"]["vocab"]["terms"]))
+    md.append("\n")
     for x in data["segments"]:
         md.append("[%.2f - %.2f] %s\n\n" % (x["s"], x["e"], x["t"]))
     tr.write_pair(json_path, data, md_path, md)
@@ -1122,10 +1135,16 @@ def build_parser():
     p.add_argument("--device", choices=["cuda", "cpu"], default="cuda")
     p.add_argument("--compute", default=None, help="默认 cuda=float16 / cpu=int8")
     p.add_argument("--language", default="zh")
-    p.add_argument("--beam-size", type=int, default=5)
+    p.add_argument("--beam-size", type=int, default=None,
+                   help="默认 cuda=5 / cpu=1")
     p.add_argument("--min-silence", type=int, default=300)
     p.add_argument("--no-vad", action="store_true")
     p.add_argument("--no-prompt", action="store_true", help="仅用于消融实验")
+    p.add_argument("--vocab", default=None,
+                   help="术语表 UTF-8 文本（每行一个），注入 ASR 提示词；只是提示，不保证写对")
+    p.add_argument("--punct", choices=["auto", "rule", "off"], default="auto",
+                   help="中文规则标点：auto = 仅当 ASR 输出几乎没有标点时补句末/逗号（摘要分句依赖它）")
+    p.add_argument("--no-simplified", action="store_true", help="保留 ASR 输出的繁体字")
     p.add_argument("--hallucination-silence-threshold", type=float, default=None)
     p.add_argument("--cpu-threads", type=int, default=8)
     p.add_argument("--no-fallback", action="store_true")

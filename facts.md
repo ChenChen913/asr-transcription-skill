@@ -5,17 +5,18 @@
 
 ## A. 可自动提取的事实
 
-1. **项目类型**：Agent Skill 包（三级渐进加载：`SKILL.md` + `references/`），附 13 个可脱离 Skill 机制独立运行的 Python CLI 脚本，外加 1 个被它们共享的状态模块 `task_status.py`。分类按 07-插件（宿主兼容范围）+ 10-AI 小项目（外部依赖、能力边界）。
+1. **项目类型**：Agent Skill 包（三级渐进加载：`SKILL.md` + `references/`），附 14 个可脱离 Skill 机制独立运行的 Python CLI 脚本，外加 2 个被它们共享的模块 `task_status.py` / `text_norm.py`。分类按 07-插件（宿主兼容范围）+ 10-AI 小项目（外部依赖、能力边界）。
 2. **主语言 / 运行时**：Python 3；文档中文。运行时下限 Python 3.13.x。`python -V` → `Python 3.13.3`。
 3. **安装命令**（源码目录实测路径 `~/.agents/skills/asr-transcription`，DSH 用户级 Skill 目录；旧版 `~/.workbuddy/skills` 仍可用）：
    `git clone https://github.com/ChenChen913/asr-transcription-skill.git "$env:USERPROFILE\.agents\skills\asr-transcription"`
 4. **依赖安装**：`python -m pip install -r requirements.txt`（听），OCR 另加 `-r requirements-ocr.txt`；在线视频另可选装 `yt-dlp`（不装时仅在线适配器不可用，本地转写照常）。
    `python -m pip show faster-whisper ctranslate2 av rapidocr-onnxruntime onnxruntime` → 1.2.1 / 4.8.1 / 18.0.0 / 1.2.3 / 1.24.2；`yt-dlp --version` → 2026.07.23.234303（可选）。
 5. **运行命令**：
-   - 本地：`python scripts/transcribe.py --wav <wav> --model <ct2-dir> --out <json> [--tag]`
+   - 本地：`python scripts/transcribe.py --wav <wav|mp4|URL> --model <ct2-dir> --out <json> [--tag] [--device cpu] [--vocab terms.txt]`
    - 在线：`python scripts/online_transcribe.py "<URL>" --model <ct2-dir> --out <json> --start 60 --end 140 --qc`
    - 成品：`python scripts/video_digest.py "<URL>" --out-dir digest --start 60 --end 140 --frames 4`
-6. **测试命令**（十四套离线，全部零网络 / 零模型 / 零 GPU；加一套需本机 ffmpeg 的真实媒体套件）：
+   - 清理（v1.6）：`python scripts/cleanup.py`（dry-run）/ `--yes` 真删 / `--model-dir <ct2-dir>` 显式删模型
+6. **测试命令**（十六套离线，全部零网络 / 零模型 / 零 GPU；加一套需本机 ffmpeg 的真实媒体套件）：
    - `python tests/run_smoke.py` → `43 cases x (text + --json), 1183 assertions, 0 failures.`
    - `python tests/run_transcribe_unit.py` → `43 assertions, 0 failures.`
    - `python tests/run_subs_unit.py` → `79 assertions, 0 failures.`
@@ -30,16 +31,18 @@
    - `python tests/run_online_unit.py` → `53 assertions, 0 failures.`
    - `python tests/run_status_unit.py` → `46 assertions, 0 failures.`
    - `python tests/run_subtitle_unit.py` → `69 assertions, 0 failures.`
+   - `python tests/run_skillmeta_unit.py` → `21 assertions, 0 failures.`（v1.6；SKILL.md frontmatter 回归）
+   - `python tests/run_v16_unit.py` → `114 passed, 0 failed`（v1.6；有 ffmpeg 时含真实解码/探针用例）
    - `python tests/run_media_unit.py` → `220 assertions, 0 failures.`（需本机 ffmpeg/ffprobe；缺失时打印 SKIPPED 退出 0。ffmpeg 现场生成 TS/fMP4 discontinuity 清单经真实 `fetch_audio` 解码；ASR 为假模型）
-   - 离线合计 **2446** 条断言（v1.4 为 2291，批次状态继承新增 155 条）；加媒体套件 **2666** 条。
+   - 离线合计 **2581** 条断言（v1.5 为 2446，+21 skillmeta、+114 v16）；加媒体套件 **2801** 条。
 7. **构建命令**：无构建步骤。语法检查 `python -m compileall -q scripts tests adapters`。
-8. **目录结构**（v1.5 提交后 69 个受版本控制文件：v1.4 为 67，本版新增 2 个测试文件 `tests/run_batch_status_unit.py` / `tests/run_media_unit.py`；`Get-ChildItem -Recurse -File` 排除 `.git`/`__pycache__` 后同为 69）：
-   - `SKILL.md`（175 行）— 主文件：触发条件 + 本地/在线两套流程骨架 + 路由表 + 铁律 + 硬约束
+8. **目录结构**（v1.6 提交后 74 个受版本控制文件：v1.5 为 69，本版新增 `scripts/text_norm.py` / `scripts/cleanup.py` / `tests/run_skillmeta_unit.py` / `tests/run_v16_unit.py` / `docs/实测报告_20261130_新闻周刊.md`）：
+   - `SKILL.md`（179 行）— 主文件：触发条件 + 本地/在线两套流程骨架 + 路由表 + 铁律 + 硬约束；`description` 已加双引号（1016 字）
    - `adapters/`（12 个文件）— 平台解析层：`base.py` `net.py` `crypto.py` `hls.py` `registry.py` `tools.py` `local_adapter.py` `direct_adapter.py` `ytdlp_adapter.py` `yangshipin_adapter.py` `cctv_adapter.py` `__init__.py`
    - `references/`（13 个文件）— 按问题路由的细节，逐个 grep 定位；11–13 为平台矩阵 / 在线链路 / 官方文字稿
-   - `scripts/`（14 个）— 原有 7 个 + 在线 5 个（`probe_media.py` / `media_stream.py` / `frame_grab.py` / `online_transcribe.py` / `video_digest.py`）+ `task_status.py`（统一任务状态）+ `to_subtitle.py`（JSON→SRT/VTT 导出）
-   - `tests/`（15 个）— 上述十四套离线断言 + 一套 ffmpeg 真实媒体断言
-   - `docs/`（4 个）— 转写经验原文、OCR 调研、参考项目评估、`融合架构.md`
+   - `scripts/`（16 个）— 原有 7 个 + 在线 5 个（`probe_media.py` / `media_stream.py` / `frame_grab.py` / `online_transcribe.py` / `video_digest.py`）+ `task_status.py`（统一任务状态）+ `to_subtitle.py`（JSON→SRT/VTT 导出）+ v1.6 的 `text_norm.py`（繁简/标点模块）与 `cleanup.py`（清理 CLI）
+   - `tests/`（17 个）— 上述十六套离线断言 + 一套 ffmpeg 真实媒体断言
+   - `docs/`（5 个）— 转写经验原文、OCR 调研、参考项目评估、`融合架构.md`、`实测报告_20261130_新闻周刊.md`（PR #2）
    - `ROADMAP.md` — 版本记录、条件触发项、红线
    - `NOTICE.md` — 授权范围与第三方归属声明
    - `requirements.txt` / `requirements-ocr.txt` — 锁版本（听 / 看）；yt-dlp 不写入硬依赖
@@ -57,12 +60,13 @@
    | yt-dlp | 2026.07.23.234303（可选） | 在线平台解析（B 站 / 微博 / 央视网 / YouTube 等） |
    | torch | 不安装 | 刻意排除的重依赖 |
 10. **环境变量 / 配置项**：**无业务环境变量**。代码只用到 `PATH`（找 CUDA DLL / ffmpeg / ffprobe / yt-dlp）与子进程的 `PYTHONUTF8` / `PYTHONIOENCODING`；所有参数走命令行，无配置文件、无 API key。
-11. **CLI 参数**（13 个 CLI 的 `--help` 逐字核对，2026-11-30；`task_status.py` 是共享模块，无命令行）：
-    - `transcribe.py`：`--wav`* `--model`* `--out`* `--tag`(默认 `""`) `--device {cuda,cpu}`(cuda) `--compute`(cuda=float16 / cpu=int8) `--language`(zh) `--beam-size`(5) `--min-silence`(300) `--no-vad` `--no-prompt` `--hallucination-silence-threshold` `--cpu-threads`(8) `--no-fallback`
+11. **CLI 参数**（14 个 CLI 的 `--help` 逐字核对，2026-11-30；`task_status.py` / `text_norm.py` 是共享模块，无命令行）：
+    - `transcribe.py`：`--wav`*（WAV / 本地视频音频 / http(s) 链接）`--model`* `--out`* `--tag`(默认 `""`) `--device {cuda,cpu}`(cuda) `--compute`(cuda=float16 / cpu=int8) `--language`(zh) `--beam-size`(cuda 5 / cpu 1) `--min-silence`(300) `--no-vad` `--no-prompt` `--vocab` `--punct {auto,rule,off}`(auto) `--no-simplified` `--hallucination-silence-threshold` `--cpu-threads`(8) `--no-fallback` `--ffmpeg`(ffmpeg) `--keep-audio` `--cookies` `--cookies-from-browser`
     - `batch_transcribe.py`：`--input`* `--out-dir`* `--model`（`--dry-run` 时可省）`--pattern`(默认 WAV + 常见视频/音频容器，非 WAV 自动 ffmpeg 解码) `--recursive` `--force` `--dry-run` `--timeout`(1800 s/文件) `--device` `--compute` `--language`
     - `qc_check.py`：`files...`* `--gap`(8.0) `--tail`(10.0) `--json`
-    - `check_env.py`：`--models` `--json`
-    - `extract_subs.py`：`--input`* `--out-dir`* `--stream` `--lang` `--no-sidecar` `--recursive` `--list` `--force` `--timeout` `--ffmpeg` `--ffprobe`
+    - `check_env.py`：`--models` `--json` `--infer-model`（v1.6：真加载模型推理 1 s）
+    - `extract_subs.py`：`--input`*（文件 / 目录 / http(s) 链接）`--out-dir`* `--stream` `--lang` `--no-sidecar` `--recursive` `--list` `--force` `--timeout` `--ffmpeg` `--ffprobe` `--cookies` `--cookies-from-browser`
+    - `cleanup.py`（v1.6）：`--yes` `--dirs` `--wav` `--pycache` `--model-dir` `--json`
     - `ocr_subs.py`：`--input`* `--out-dir` `--fps`(1.0) `--region`(0.50,0.995) `--min-score`(0.5) `--language`(zh) `--no-band` `--calib-frames` `--max-frames` `--recursive` `--list` `--force` `--timeout` `--ffmpeg` `--ffprobe`
     - `merge_sources.py`：`--heard`* `--seen`* `--out`* `--agree`(0.85) `--near`(0.55) `--limit`(40) `--title`
     - `probe_media.py`：`target...`* `--json` `--all` `--list-platforms` `--out-dir` `--prefer-height` `--max-height` `--defn` `--cookies` `--cookies-from-browser` `--timeout` `--no-network`
@@ -75,15 +79,16 @@
     - `transcribe.py`：0 成功｜2 输入/模型目录不可用｜3 当前设备失败且未回退｜4 GPU 与 CPU 都失败
     - `qc_check.py`：0 无 ERROR 且无 RED｜1 有 ERROR 或 RED｜2 用法错误
     - `batch_transcribe.py`：0 全部成功｜1 有失败或超时｜2 用法、匹配错误，或匹配到非 WAV 但 PATH 里没有 ffmpeg
-    - `check_env.py`：0 必需项齐全｜1 缺依赖 / 缺 ffmpeg / 指定模型不完整（可作 CI 门禁）
-    - `extract_subs.py`：0 至少抽出一份｜3 一份都没抽出来
+    - `check_env.py`：0 必需项齐全且 ffmpeg→ffprobe 探针通过（`--infer-model` 时另含真推理）｜1 缺依赖 / 缺 ffmpeg / 探针失败 / 推理失败 / 指定模型不完整（可作 CI 门禁）
+    - `extract_subs.py`：0 至少抽出一份｜2 用法/输入不可用（含链接解析失败）｜3 一份都没抽出来
+    - `cleanup.py`：0 完成（或无事可做）｜2 有拒绝项（保护根 / 符号链接 / 非模型目录）
     - `probe_media.py`：0 全部可用｜1 有不可用｜2 探测异常
     - `online_transcribe.py`：0 成功｜2 模型/参数不可用｜3 全部窗口失败｜4 GPU 与 CPU 都失败
     - `video_digest.py`：0 成功｜2 输入/参数问题｜3 无文字无画面｜4 转写失败
     - `to_subtitle.py`：0 干净（该写的都写了，无跳过/失败）｜1 至少写出一个文件，但有 cue 被跳过（非法 / 负值 / 非有限 / `end<=start` / 乱序 / 空文本）或某个输入失败｜2 什么都没写（全部输入失败，或所有目标 `.srt/.vtt` 已存在且未给 `--force`）
 13. **模型目录**：必须是含 5 个文件的 CTranslate2 目录。`ls /d/hf-models/faster-whisper-large-v3-turbo | wc -l` → 5：`config.json` / `model.bin` / `preprocessor_config.json` / `tokenizer.json` / `vocabulary.json`；`model.bin` 1,617,884,929 B（约 1.51 GiB）。
-14. **已有文档**：`SKILL.md`、`references/01–13`、`ROADMAP.md`、`NOTICE.md`、`docs/`（4 篇）、`README.md` + `README_EN.md`（中英双语）。
-15. **仓库**：`https://github.com/ChenChen913/asr-transcription-skill`，分支 `master`，公开，69 个文件（v1.5 提交后）。
+14. **已有文档**：`SKILL.md`、`references/01–13`、`ROADMAP.md`、`NOTICE.md`、`docs/`（5 篇）、`README.md` + `README_EN.md`（中英双语）。
+15. **仓库**：`https://github.com/ChenChen913/asr-transcription-skill`，分支 `master`，公开，v1.6 提交后 74 个文件（含 PR #1 #2 合入）。
 16. **许可证**：MIT，`Copyright (c) 2026 ChenChen913`（`LICENSE` 第 3 行）。`adapters/` 下央视频签名算法为同作者 `video-digest`（MIT）的纯 Python 重写；`yt-dlp`（Unlicense）与 FFmpeg 为可选外部工具，不打包。
 17. **性能数字的出处**：本地 ASR：4 段中文短口播（1.31 / 1.50 / 2.12 / 3.90 分钟）、9 种配置共 28 次运行、2026-11-05 单机、波动约 ±30%（`references/01-selection.md` §1.7）。关键值：turbo/GPU 约 19×、turbo/CPU 约 2.6–2.9×、large-v3/GPU 约 6×、SenseVoice q8 GGUF/CPU 约 27–28×。
     在线取用（2026-11-30 实测）：央视频 60–75 s 音频 573 KB / 0.68 s；B 站 20–35 s 音频 480 KB / 0.76 s；单帧约 31–115 KB；41 分钟节目整片约 350 MB（不下载整片）。
@@ -92,8 +97,8 @@
 
 ## B. 需人工补充（已由作者既有文档提取并经本人确认）
 
-- **一句话描述（中文）**：给 Agent 加载的中文音视频转写技能包：本地听写、字幕与画面 OCR、两路互校，在线视频链接解析与按需取用，质检脚本与第三方归属，附 2446 条离线断言 + 220 条真实 ffmpeg 媒体断言。
-- **一句话描述（英文）**：An agent-loadable Chinese ASR skill: local transcription, subtitles, on-screen OCR, cross-checking, online-video resolution with on-demand window fetching, QC scripts and attribution, with 2446 offline assertions + 220 real-ffmpeg media assertions.
+- **一句话描述（中文）**：给 Agent 加载的中文音视频转写技能包：本地听写、字幕与画面 OCR、两路互校，在线视频链接解析与按需取用，质检脚本与第三方归属，附 2581 条离线断言 + 220 条真实 ffmpeg 媒体断言。
+- **一句话描述（英文）**：An agent-loadable Chinese ASR skill: local transcription, subtitles, on-screen OCR, cross-checking, online-video resolution with on-demand window fetching, QC scripts and attribution, with 2581 offline assertions + 220 real-ffmpeg media assertions.
 - **为什么做这个项目**：来源 `ROADMAP.md` v0.1 条目 + `SKILL.md`「目的」+ `README.md` 第 1 节。核心：多轮实测沉淀，失败多来自流程而非模型；v1.3 起把"在线视频先查稿、只取需要的片段"并入同一条流水线。
 - **目标用户**：要把中文口播视频转成可复核稿件的 Windows 用户（有 Python 基础、能读命令行）；以及接手的 Agent。
 - **与同类方案的差异**：不做模型封装或云服务；把「质检分级 + 人工三查 + 归属登记」写进流程；没有可信标准答案就不报准确率；在线视频不下载整片、不绕 DRM、解析失败按原因分类而不是谎报成功。
@@ -104,7 +109,7 @@
 
 ## 核对记录
 
-- [x] 所有命令实际执行过（十四套离线测试 + `run_media_unit.py` 真实媒体套件、14 个脚本中 13 份 CLI `--help`（`task_status.py` 无命令行）、`pip show`、`ls` 模型目录、在线链路实测）
+- [x] 所有命令实际执行过（十六套离线测试 + `run_media_unit.py` 真实媒体套件、15 个脚本中 14 份 CLI `--help`（`task_status.py` / `text_norm.py` 无命令行）、`pip show`、`ls` 模型目录、在线链路实测）
 - [x] 所有环境变量在代码中能搜到（仅 `PATH` / `PYTHONUTF8` / `PYTHONIOENCODING`，无业务变量）
 - [x] 目录结构与实际一致（67 个受版本控制文件）
 - [x] 无臆造项；查不到的写「未验证」，不补全

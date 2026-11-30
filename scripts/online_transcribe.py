@@ -35,6 +35,7 @@ for path in (ROOT, HERE):
 import media_stream as ms          # noqa: E402
 import qc_check as qc              # noqa: E402
 import task_status as tasks        # noqa: E402
+import text_norm as tn            # noqa: E402
 import transcribe as tr            # noqa: E402
 from adapters import base, registry, tools  # noqa: E402
 
@@ -61,10 +62,17 @@ def build_parser():
     p.add_argument("--device", choices=["cuda", "cpu"], default="cuda")
     p.add_argument("--compute", default=None, help="默认 cuda=float16 / cpu=int8")
     p.add_argument("--language", default="zh")
-    p.add_argument("--beam-size", type=int, default=5)
+    p.add_argument("--beam-size", type=int, default=None,
+                   help="默认 cuda=5 / cpu=1（CPU 上 beam search 多花 30-40%% 时间）")
     p.add_argument("--min-silence", type=int, default=300)
     p.add_argument("--no-vad", action="store_true")
     p.add_argument("--no-prompt", action="store_true", help="仅用于消融实验")
+    p.add_argument("--vocab", default=None,
+                   help="术语表 UTF-8 文本（每行一个），注入 initial_prompt；只是提示，不保证写对")
+    p.add_argument("--punct", choices=["auto", "rule", "off"], default="auto",
+                   help="中文规则标点：auto = 仅当模型输出几乎没有标点时补句末/逗号")
+    p.add_argument("--no-simplified", action="store_true",
+                   help="保留模型输出的繁体字（默认繁→简归一）")
     p.add_argument("--hallucination-silence-threshold", type=float, default=None)
     p.add_argument("--cpu-threads", type=int, default=8)
     p.add_argument("--no-fallback", action="store_true")
@@ -278,10 +286,16 @@ def run_windows(info, windows, args, opts, audio_dir, prompt):
                 os.remove(wav)
             except OSError:
                 pass
+    # Same post-processing as transcribe.py (繁→简, rule punctuation when the
+    # model gave none); applied once to the merged, absolute-timeline items.
+    norm = tn.normalize_items(items, getattr(args, "language", "zh"),
+                              simplified=not getattr(args, "no_simplified", False),
+                              punct=getattr(args, "punct", "auto"))
     return {"items": items, "rows": rows, "warnings": warnings, "failed": failed,
             "device": device, "compute": compute, "fallback": fallback,
             "fallback_load_s": fallback_load_s, "load_s": load_s,
             "asr_s": round(asr_s, 2), "covered_total": round(covered_total, 2),
+            "text_norm": norm,
             "timeline_start": round(min(s for s, _ in spans), 3) if spans else None,
             "timeline_end": round(max(e for _, e in spans), 3) if spans else None,
             # absolute timeline facts: what was decoded, what is silence padding
@@ -375,10 +389,15 @@ def summarize(items, covered_total, asr_s, prompt, args, info, windows, result, 
         },
         "language": args.language,
         "params": {
-            "beam_size": args.beam_size, "vad_filter": not args.no_vad,
+            "beam_size": args.beam_size,
+            "beam_size_source": getattr(args, "beam_size_source", "explicit"),
+            "vad_filter": not args.no_vad,
             "min_silence_duration_ms": args.min_silence,
             "condition_on_previous_text": False,
             "initial_prompt": prompt,
+            "vocab": getattr(args, "vocab_info", {"file": None, "terms": 0}),
+            "simplified": not getattr(args, "no_simplified", False),
+            "punct": getattr(args, "punct", "auto"),
             "temperature": [0.0, 0.2, 0.4],
             "word_timestamps": False,
             "hallucination_silence_threshold": args.hallucination_silence_threshold,
@@ -386,6 +405,8 @@ def summarize(items, covered_total, asr_s, prompt, args, info, windows, result, 
             "chunk_seconds": args.chunk, "requested_start": start, "requested_end": end,
         },
         "timestamps": True, "segments": items, "text": text, "chars": len(text),
+        "text_norm": dict(result.get("text_norm") or {},
+                          rule_punctuated=(result.get("text_norm") or {}).get("punct") == "rule"),
         "stats": stats, "load_s": result["load_s"], "asr_s": result["asr_s"],
         "rtf_x": round(covered_total / max(result["asr_s"], 1e-6), 2),
         "cuda_dll_dirs": result["dll_dirs"],
@@ -431,6 +452,7 @@ def main(argv=None):
     if not os.path.isfile(os.path.join(args.model, "model.bin")):
         print("模型目录缺少 model.bin：%s" % args.model, file=sys.stderr)
         return 2
+    args.beam_size, args.beam_size_source = tr.resolve_beam_size(args.beam_size, args.device)
     opts = source_opts(args)
     info = ms.probe(args.target, opts)
     if not base.is_usable(info):
@@ -451,7 +473,7 @@ def main(argv=None):
     if args.chunk > MAX_CHUNK:
         print("--chunk %.0f s 超过单窗口上限 %.0f s，已按 %.0f s 分段"
               % (args.chunk, MAX_CHUNK, MAX_CHUNK), file=sys.stderr)
-    prompt = None if args.no_prompt else tr.DEFAULT_PROMPT
+    prompt, args.vocab_info = tr.build_prompt(args)
     audio_dir = args.audio_dir or tempfile.mkdtemp(prefix="asr_online_")
     os.makedirs(audio_dir, exist_ok=True)
     if not args.json:
@@ -480,13 +502,22 @@ def main(argv=None):
     md = ["# %s\n\n- 设备: %s / %s | 取音频: %.2fs | 时间轴: %s-%s | 实时倍率: %s×\n"
           % (data["tag"], data["device"], data["compute"], win["seconds"],
              base.hms(win["start"]), base.hms(win["end"]), data["rtf_x"]),
-          "- 来源: %s | %s | 请求窗口 %s-%s\n\n"
+          "- 来源: %s | %s | 请求窗口 %s-%s\n"
           % (data["source"]["platform_label"] or data["source"]["platform"],
              data["source"]["title"] or data["source"]["url"],
              base.hms(args.start), base.hms(end))]
+    if data["params"].get("beam_size_source") == "cpu-default":
+        md.append("- 参数: CPU 默认档 beam_size=1（--beam-size 可改）\n")
+    if (data["params"].get("vocab") or {}).get("terms"):
+        md.append("- 术语表: %s（%d 条，已注入提示词；仅作提示，不保证写对）\n"
+                  % (data["params"]["vocab"]["file"], data["params"]["vocab"]["terms"]))
+    norm = data.get("text_norm") or {}
+    if norm.get("simplified_chars") or norm.get("punct") == "rule":
+        md.append("- 文本: %s\n" % tn.note(norm))
     if data["task_status"] != "completed":
-        md.append("- 任务状态: %s | %s\n\n"
+        md.append("- 任务状态: %s | %s\n"
                   % (data["task_status"], "；".join(data["task_reasons"])))
+    md.append("\n")
     for x in data["segments"]:
         md.append("[%.2f - %.2f] %s\n\n" % (x["s"], x["e"], x["t"]))
     tr.write_pair(args.out, data, md_path, md)

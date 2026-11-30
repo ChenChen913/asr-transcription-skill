@@ -7,8 +7,9 @@
 ## 附录 B：命令速查
 
 ```bash
-# 环境自检（退出码 0 = 必需项齐全，1 = 缺依赖 / 缺 ffmpeg / 指定模型不完整，可当门禁）
+# 环境自检（退出码 0 = 必需项齐全且 ffmpeg 真解出了一段音频，1 = 缺依赖 / 缺 ffmpeg / 探针失败 / 指定模型不完整，可当门禁）
 python scripts/check_env.py --models "<模型目录>"
+python scripts/check_env.py --infer-model "<模型目录>"   # v1.6：再真加载模型推理 1 s（CUDA 下自动套 DLL 修复）
 nvidia-smi
 python -c "import faster_whisper, ctranslate2 as c; print(faster_whisper.__version__, c.get_cuda_device_count())"
 ffmpeg -version && ffprobe -version
@@ -36,9 +37,10 @@ python scripts/extract_subs.py --input "<素材>" --out-dir "out" --list   # 只
 python scripts/extract_subs.py --input "<素材>" --out-dir "out"          # 外挂 srt 优先，其次内嵌文本轨
 python scripts/extract_subs.py --input "<素材>" --out-dir "out" --lang zh
 python scripts/extract_subs.py --input "素材A" "素材B" --out-dir "out" --recursive
+python scripts/extract_subs.py --input "https://www.bilibili.com/video/BV…" --out-dir "out" --list   # v1.6：平台链接直接给（需登录态加 --cookies）
 ```
 
-> 只处理**文本**字幕轨（subrip/ass/mov_text/webvtt 等）；PGS/VobSub 这类图形轨会明确拒绝并提示需要 OCR。退出码 `0` 抽到了、`2` 参数/输入有问题、`3` 一份都没抽出来（此时照常转写）。产物是同样的 `<key>.json` + `<key>.md`，外加一份 `<key>.srt` 原始字幕留档；JSON 里 `"engine": "subtitle-track"`，`qc_check.py` 会据此跳过字/段密度警告。
+> 只处理**文本**字幕轨（subrip/ass/mov_text/webvtt 等）；PGS/VobSub 这类图形轨会明确拒绝并提示需要 OCR。退出码 `0` 抽到了、`2` 参数/输入有问题、`3` 一份都没抽出来（此时照常转写）。产物是同样的 `<key>.json` + `<key>.md`，外加一份 `<key>.srt` 原始字幕留档；JSON 里 `"engine": "subtitle-track"`，`qc_check.py` 会据此跳过字/段密度警告。平台链接经 `adapters/` 解析成流 URL + UA/Referer 交给 ffprobe；平台流里通常**没有**字幕轨，常见结局是 3。
 
 ### 没有字幕轨：读画面里的硬字幕
 
@@ -65,16 +67,30 @@ python scripts/merge_sources.py --heard "out/01.json" --seen "out/01.srt.json" -
 
 ```bash
 python scripts/transcribe.py --wav "<编号>.wav" --model "<模型目录>" --out "out/<配置>_<编号>.json" --tag "<配置>_<编号>"
+python scripts/transcribe.py --wav "<视频.mp4>" --model "<模型目录>" --out "out/<编号>.json"            # v1.6：视频直接给（ffmpeg 解到临时目录）
+python scripts/transcribe.py --wav "<视频.mp4>" --model "<模型目录>" --out "out/<编号>.json" --device cpu   # v1.6：纯 CPU 默认 beam=1
+python scripts/transcribe.py --wav "<编号>.wav" --model "<模型目录>" --out "out/<编号>.json" --vocab terms.txt --punct rule
 python scripts/qc_check.py "out/<配置>_<编号>.json"          # 人读
 python scripts/qc_check.py "out/<配置>_<编号>.json" --json   # 机读，可接 CI
-# 十四套离线测试（零网络 / 零模型 / 零 GPU）
-for t in smoke transcribe_unit subs_unit batch_unit batch_status_unit ocr_unit merge_unit adapters_unit stream_unit frames_unit digest_unit online_unit status_unit subtitle_unit; do
+# 十六套离线测试（零网络 / 零模型 / 零 GPU）
+for t in smoke transcribe_unit subs_unit batch_unit batch_status_unit ocr_unit merge_unit adapters_unit stream_unit frames_unit digest_unit online_unit status_unit subtitle_unit skillmeta_unit v16_unit; do
   python "tests/run_$t.py"
 done
 python tests/run_media_unit.py   # 需要本机 ffmpeg/ffprobe；没有则打印 SKIPPED
 ```
 
 > `qc_check.py` 退出码 1 = 有 ERROR 或 RED/REVIEW（**需人工复核，不等于判错**），0 = 无需复核。阈值严格大于：`gap > 8.00 s`、`overrun > 0.50 s`；可用 `--gap 10` / `--tail 15` 调整。分级含义见 `04-quality.md` §5.2.1。
+
+### 清理本工具的残留（v1.6）
+
+```bash
+python scripts/cleanup.py                                   # dry-run：只列不删
+python scripts/cleanup.py --dirs "out" --wav                # 连 out/ 下一层的 *.wav / *.part / *.tmp 一起列
+python scripts/cleanup.py --yes                             # 真删上面列出的
+python scripts/cleanup.py --model-dir "<模型目录>" --yes     # 显式模型目录；盘符根 / 家目录 / 仓库一律拒绝
+```
+
+> 只碰四类：`%TEMP%/asr_window_*` 等临时目录、`--dirs` 一层内的 scratch、`--pycache`、显式模型目录。**不 pip uninstall、不碰 pip/HF 缓存**；有拒绝项退出码 2。
 
 ### 转成 SRT / VTT（不重跑 ASR）
 

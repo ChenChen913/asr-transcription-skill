@@ -6,11 +6,11 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/python-3.13.x-3776ab.svg" alt="Python 3.13.x"></a>
   <img src="https://img.shields.io/badge/platform-Windows%2011%20%C2%B7%20verified-lightgrey.svg" alt="Platform: Windows 11, verified">
-  <img src="https://img.shields.io/badge/tests-2446%20offline%20%2B%20220%20ffmpeg%20assertions-brightgreen.svg" alt="2446 offline + 220 ffmpeg assertions">
+  <img src="https://img.shields.io/badge/tests-2581%20offline%20%2B%20220%20ffmpeg%20assertions-brightgreen.svg" alt="2581 offline + 220 ffmpeg assertions">
   <a href="https://github.com/ChenChen913/asr-transcription-skill/actions/workflows/tests.yml"><img src="https://github.com/ChenChen913/asr-transcription-skill/actions/workflows/tests.yml/badge.svg" alt="tests"></a>
 </p>
 
-An agent-loadable Chinese audio/video transcription skill: **hearing** (speech transcription) + **seeing** (subtitle-track extraction / on-screen OCR) + **cross-checking the two** — and it can take an online video link directly: parse the platform first and fetch only the window it needs, never the whole video. 2446 offline assertions + 220 real-ffmpeg media assertions included.
+An agent-loadable Chinese audio/video transcription skill: **hearing** (speech transcription) + **seeing** (subtitle-track extraction / on-screen OCR) + **cross-checking the two** — and it can take an online video link directly: parse the platform first and fetch only the window it needs, never the whole video. 2581 offline assertions + 220 real-ffmpeg media assertions included.
 
 > [!NOTE]
 > This repository is AI-assisted. Every script and number has been verified by hand, and the process is recorded in [`ROADMAP.md`](ROADMAP.md). Platforms that were not tested are never described as supported — see [Known limitations](#known-limitations).
@@ -168,7 +168,7 @@ flowchart LR
 | Model | A CTranslate2 directory with 5 files: `config.json` / `model.bin` / `preprocessor_config.json` / `tokenizer.json` / `vocabulary.json` |
 | Disk | turbo about 1.51 GiB, large-v3 about 2.88 GiB |
 
-Model weights are **not** in this repository; download them yourself (Hugging Face or a mirror). Without a model, `check_env.py` and all fourteen offline test suites still run.
+Model weights are **not** in this repository; download them yourself (Hugging Face or a mirror). Without a model, `check_env.py` and all sixteen offline test suites still run.
 
 ### Install
 
@@ -258,7 +258,7 @@ To load it as a Skill inside another agent tool, follow that tool's documented d
 | Frame grabbing | Automated, needs FFmpeg | `scripts/frame_grab.py` |
 | Online on-demand transcription | Automated | `scripts/online_transcribe.py` |
 | Video transcript/summary orchestration | Automated | `scripts/video_digest.py` |
-| Regression tests | Automated | fourteen offline suites + one real-ffmpeg media suite under `tests/` |
+| Regression tests | Automated | sixteen offline suites + one real-ffmpeg media suite under `tests/` |
 | Audio extraction, cross-engine comparison, diff alignment, editing, record keeping | Agent workflow | The Skill tells the agent which command to run and how to read the result; no script |
 | Listening to the first/last segment, building a glossary, providing the reference transcript, checking commercial licences | Manual | Requires human judgement |
 
@@ -272,9 +272,12 @@ When the source already carries subtitles, start here: no inference, no model lo
 python scripts/extract_subs.py --input "01.mp4" --out-dir "out" --list   # list tracks only, extract nothing
 python scripts/extract_subs.py --input "01.mp4" --out-dir "out"          # sidecar srt first, then embedded text track
 python scripts/extract_subs.py --input "01.mp4" --out-dir "out" --lang zh
+python scripts/extract_subs.py --input "https://www.bilibili.com/video/BV…" --out-dir "out" --list   # v1.6: platform links directly
 ```
 
 The output uses the **same schema** as transcription (`out/01.json` + `out/01.md`), plus `out/01.srt` saved alongside; the JSON carries `"engine": "subtitle-track"`. Only **text** tracks are handled: bitmap tracks such as PGS / VobSub are refused explicitly with a hint that OCR is needed, and subtitles burned into the picture are out of scope. The container duration is probed as well, so a sidecar that covers only part of the runtime cannot report the video as shorter than it is. Exit code `3` means nothing was extracted; proceed with transcription as usual.
+
+Platform links (v1.6) are resolved through `adapters/`; the stream URL and the **safe request headers** (UA / Referer, never Cookie) are handed to ffprobe / ffmpeg, so `Invalid data found when processing input` no longer appears. `--cookies` / `--cookies-from-browser` cover platforms that need a login. A link whose only route is a whole-file download (no seekable stream) is refused with a clear message. The JSON `input` block records `kind: url` and the original link. Note: most platforms ship subtitles as separate files, not as tracks inside the stream, so the common outcome is still exit code 3 → transcribe.
 
 > A subtitle is not a verbatim transcript: the author drops filler words, merges long sentences, and brings their own sentence splitting. The MD header states this, and `qc_check.py` skips the two character/segment density warnings — but overlaps, long gaps and closing phrases are still checked.
 
@@ -323,6 +326,14 @@ python scripts/transcribe.py `
     --wav "01.wav" --model "<model-dir>" --out "out/01.json" --tag "01" `
     --device cuda --compute float16
 ```
+
+Since v1.6 `--wav` accepts **more than WAV**: a local video / audio container is decoded to 16 kHz WAV in a temp directory (removed afterwards, kept with `--keep-audio`; exit 2 without ffmpeg), and an `http(s)` link is resolved by `adapters/` and fetched whole (exit 2 above the 1800 s single-window limit, pointing at `online_transcribe.py`). The input kind goes into the JSON `input` block (`wav` / `decoded` / `url`); for links, the fetch timeline feeds `task_status`: unreliable → `needs_review`, gaps → `partial`.
+
+CPU-only machines (phone proot, no GPU) get a default parameter profile since v1.6: without `--beam-size`, CPU runs `beam_size=1` (GPU stays 5). `params.beam_size` is the value actually used and `params.beam_size_source` says where it came from (`explicit` / `cpu-default` / `gpu-default`); a GPU→CPU fallback switches to the CPU default too.
+
+Text post-processing (`scripts/text_norm.py`, v1.6): Chinese output is **normalised traditional→simplified per character** by default (`--no-simplified` disables); when the raw text has fewer than one punctuation mark per 100 characters, **rule punctuation** is applied automatically (only sentence-final `。` / `？` and a comma before common connectives; `--punct auto|rule|off`), reported in `text_norm`. It is not a model judgement — it exists so an extractive summary does not collapse the whole transcript into one sentence.
+
+Proper nouns: `--vocab terms.txt` (one per line, `#` comments) appends「专有名词：…。」to `initial_prompt`; `params.vocab` records the count. **A hint, not a guarantee** — 赣州 → 干州 style errors still need it first and a human listen second.
 
 The fallback has a precondition: it only switches to CPU when the error message matches `cuda / cublas / cudnn / cudart / nvml / gpu / out of memory / no kernel image`. A corrupt model file, undecodable audio, or an invalid argument does not trigger it — CPU would fail the same way, and falling back would only bury the real error. Disable fallback with `--no-fallback`.
 
@@ -556,7 +567,11 @@ The JSON from `transcribe.py` has segment-level timestamps only, no word-level `
 | `duration` | Audio duration in seconds |
 | `segments[]` | `s` / `e` / `t` per segment: start seconds, end seconds, text |
 | `stats` | `chars_per_min` / `segs_per_min` / `punct_per_100` / `max_gap_s` / `tail_gap_s` |
-| `load_s` / `asr_s` / `rtf_x` | Load time / pure inference time / real-time factor. `asr_s` excludes loading |
+| `load_s` / `asr_s` / `rtf_x` | Load time / pure inference time / real-time factor, **larger is faster** (`duration / asr_s`; the same 20 s clip runs at about 11× on GPU and 3.4× on CPU). `asr_s` excludes loading |
+| `input` | v1.6: what the input was — `{"kind":"wav"}` / `{"kind":"decoded","source":…}` / `{"kind":"url","url":…,"platform":…,"method":…,"source_duration":…,"timeline":…}` |
+| `params.beam_size` / `params.beam_size_source` | v1.6: the beam width actually used and its source (`explicit` / `cpu-default` / `gpu-default`) |
+| `params.vocab` / `params.simplified` / `params.punct` | v1.6: glossary term count, traditional→simplified on/off, punctuation policy |
+| `text_norm` | v1.6: `simplified_chars` / `punct` / `commas_added` / `raw_punct_per_100` / `applied` / `rule_punctuated` — what text post-processing did; `punct: none` when nothing happened |
 | `fallback` / `fallback_load_s` | Non-null means a fallback happened, with the original exception; the latter is the load time already spent on the failed attempt |
 | `error` | Failure reason, `null` on success |
 | `task_status` / `task_reasons` | Whether the task really completed (`completed` / `partial` / `needs_review` / `failed`) and why; see [Task status and subtitle export](#task-status-and-subtitle-export) |
@@ -597,7 +612,7 @@ There is **no config file and no API key or account**. Every parameter is a CLI 
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--input` | required | One or more media files / directories |
+| `--input` | required | One or more media files / directories / `http(s)` video links (v1.6) |
 | `--out-dir` | required | Output directory (`<key>.json` / `.md` / `.srt`) |
 | `--stream` | auto | Take the N-th subtitle stream (0-based, in human order) |
 | `--lang` | auto | Accept only a text track in this language; refuse if none is found, **never switch silently** |
@@ -607,6 +622,7 @@ There is **no config file and no API key or account**. Every parameter is a CLI 
 | `--force` | off | Re-extract even when output exists |
 | `--timeout` | `120` | Per ffmpeg / ffprobe call, in seconds |
 | `--ffmpeg` / `--ffprobe` | PATH | Explicit executables |
+| `--cookies` / `--cookies-from-browser` | none | v1.6: for link inputs that need a login; path only, never printed |
 
 ### ocr_subs.py
 
@@ -640,14 +656,20 @@ There is **no config file and no API key or account**. Every parameter is a CLI 
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--wav` | required | 16 kHz mono PCM WAV |
+| `--wav` | required | 16 kHz mono PCM WAV; since v1.6 also local video/audio files (ffmpeg decode) and `http(s)` links (whole fetch, ≤ 1800 s) |
 | `--model` | required | CTranslate2 directory (5 files) |
 | `--out` | required | Output `.json` path; the `.md` is written next to it |
 | `--tag` | empty | Task label; defaults to the output file name |
 | `--device` | `cuda` | `cuda` or `cpu` |
 | `--compute` | automatic | `float16` on `cuda`, `int8` on `cpu` |
 | `--language` | `zh` | Recognition language |
-| `--beam-size` | `5` | Beam width |
+| `--beam-size` | automatic | v1.6: 5 on `cuda`, 1 on `cpu` (CPU default profile) unless given |
+| `--vocab` | none | v1.6: glossary text file, one term per line (`#` comments), injected into `initial_prompt`; max 200 terms |
+| `--punct` | `auto` | v1.6: `auto` rule punctuation only when the raw text has none / `rule` always / `off` |
+| `--no-simplified` | off | v1.6: skip traditional→simplified normalisation |
+| `--ffmpeg` | PATH | v1.6: decoder path for non-WAV / link inputs |
+| `--keep-audio` | off | v1.6: keep the decoded 16 kHz temp WAV |
+| `--cookies` / `--cookies-from-browser` | none | v1.6: for link inputs that need a login |
 | `--min-silence` | `300` | VAD (voice activity detection) minimum silence, in ms |
 | `--no-vad` | off | Disable VAD |
 | `--no-prompt` | off | Disable `initial_prompt`. **Ablation only, never for production**: with it off, punctuation density collapses to nearly zero |
@@ -679,6 +701,22 @@ There is **no config file and no API key or account**. Every parameter is a CLI 
 | `qc_check.py --json` | off | Machine-readable output |
 | `check_env.py --models` | none | Model directories to verify, one or more |
 | `check_env.py --json` | off | Machine-readable output |
+| `check_env.py --infer-model` | none | v1.6: load this model and decode a real 1 s clip (applies the DLL-directory fix on CUDA) |
+
+Since v1.6 `check_env.py` **runs a real probe**: ffmpeg renders a 0.3 s tone and ffprobe reads it back; failure is a `[FAIL]` — `ffmpeg -version` printing something proves nothing about decoding (a stub ffprobe on an ARM phone under proot passes the version check). On a machine without NVIDIA CUDA the GPU section stays quiet and only notes that CPU-only works. `ffmpeg_probe` and the optional `infer_probe` are in `--json`.
+
+### cleanup.py (v1.6)
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--yes` | off | Actually delete; **default is a dry-run that only lists** |
+| `--dirs` | none | Scan one level of these directories for `*.part` / `*.tmp` / `*.lock` |
+| `--wav` | off | Also list `*.wav` under `--dirs` |
+| `--pycache` | off | Also list `__pycache__` inside the repository |
+| `--model-dir` | none | Only when given explicitly; must contain `model.bin` + `config.json`; drive roots, home, the repo and the temp root are always refused |
+| `--json` | off | Machine-readable output |
+
+It only ever touches four categories: this tool's temp dirs (`%TEMP%/asr_window_*` etc.), scratch files under `--dirs`, `--pycache`, and an explicitly named model directory. **Never pip packages, pip/HF caches, or anything not on the list**; exit code 2 when something was refused.
 
 ### Online scripts (probe_media / media_stream / frame_grab / online_transcribe / video_digest)
 
@@ -754,7 +792,7 @@ The five scripts share one set of "source parameters": `--cookies PATH` / `--coo
 
 ```text
 asr-transcription/
-├── SKILL.md                  # main file (175 lines): trigger conditions + dual local/online workflow + routing table + three hard rules
+├── SKILL.md                  # main file (179 lines): trigger conditions + dual local/online workflow + routing table + three hard rules
 ├── README.md / README_EN.md  # this file and the Chinese original
 ├── ROADMAP.md                # version log, conditional items, red lines, maintenance checks
 ├── NOTICE.md                 # scope of the licence and third-party attribution
@@ -793,10 +831,12 @@ asr-transcription/
 │   ├── extract_subs.py       # seeing: extract a text subtitle track, same schema JSON + MD
 │   ├── ocr_subs.py           # seeing: on-screen hard-subtitle OCR (PP-OCR, lower half frame by frame)
 │   ├── merge_sources.py      # hearing/seeing cross-check, list only the disagreeing segments
-│   ├── transcribe.py         # hearing: transcription, JSON + MD
+│   ├── transcribe.py         # hearing: transcription, JSON + MD (v1.6: video/link input, CPU default profile, glossary)
+│   ├── text_norm.py          # v1.6: hand-written 616-entry traditional→simplified table + rule punctuation; Chinese only, sentence-final marks and connective commas only
 │   ├── batch_transcribe.py   # serial batch runner
 │   ├── qc_check.py           # input validation + four coarse metrics + three checks (window-aware)
-│   ├── check_env.py          # read-only environment check
+│   ├── check_env.py          # read-only environment check (v1.6: real ffmpeg probe, optional real inference, quiet on CPU-only)
+│   ├── cleanup.py            # v1.6: remove this tool's temp dirs / scratch / an explicit model dir; dry-run by default
 │   ├── probe_media.py        # online: parse only, download volume zero
 │   ├── media_stream.py       # online: windowed audio / single frame, never the whole video
 │   ├── frame_grab.py         # frame grabbing: time point/interval/count/scene + dedup + index
@@ -804,8 +844,9 @@ asr-transcription/
 │   ├── video_digest.py       # orchestration: text first → ASR → frames → summary → QC
 │   ├── task_status.py        # shared four-state task status (completed/partial/needs_review/failed)
 │   └── to_subtitle.py        # export SRT/VTT from an existing JSON, no re-running ASR, no editing the source JSON
-├── tests/                    # fourteen zero-dependency offline suites (2446) + one ffmpeg-backed real-media suite (220)
+├── tests/                    # sixteen zero-dependency offline suites (2581) + one ffmpeg-backed real-media suite (220)
 └── docs/
+    ├── 实测报告_20261130_新闻周刊.md  # v1.6: ARM phone proot CPU-only field report and issue list (PR #2; v1.6 fixes follow it)
     ├── 转写经验_通用版.md      # the unsplit original notes; references win when they conflict
     ├── 字幕识别与OCR_调研与设计.md  # three routes and measurements; subtitle track → v0.6, hard subtitles → v0.7
     ├── 参考项目评估_native-subtitle-quote-image.md  # upstream portability review (band detection, frame difference)
@@ -834,6 +875,8 @@ python tests/run_online_unit.py      # online on-demand transcription: window pl
 python tests/run_status_unit.py      # task_status vocabulary and the per-script judge_task matrix
 python tests/run_subtitle_unit.py    # JSON→SRT/VTT: millisecond rounding, bad-cue skipping, no overwrite, source untouched
 python tests/run_batch_status_unit.py  # batch inherits per-file task_status (scenarios A–H, asserts summary.json)
+python tests/run_skillmeta_unit.py   # SKILL.md frontmatter: unquoted values must not contain ": ", description ≤ 1024, must parse as YAML
+python tests/run_v16_unit.py         # v1.6: t2s/punctuation, CPU default beam, glossary, video/link input, extract_subs links, check_env probe, cleanup refusals
 python tests/run_media_unit.py       # needs local ffmpeg: real TS/fMP4 playlists with discontinuity, missing segments, SRT/VTT parsing
 ```
 
@@ -854,11 +897,15 @@ Actual run result (2026-11-30, Windows / Python 3.13.3 / ffmpeg N-125829):
 53 assertions, 0 failures.
 46 assertions, 0 failures.
 69 assertions, 0 failures.
+21 assertions, 0 failures.   (run_skillmeta_unit.py)
+114 assertions, 0 failures.  (run_v16_unit.py; extra real decode/probe cases when ffmpeg exists)
 220 assertions, 0 failures.   (run_media_unit.py, real ffmpeg media)
-(2446 offline assertions across fourteen suites; 2666 with the media suite; 0 failures)
+(2581 offline assertions across sixteen suites; 2801 with the media suite; 0 failures)
 ```
 
-None of the fourteen offline suites needs network, a model, a GPU or ffmpeg. The batch end-to-end case drives `main()` with a fake `transcribe.py`, covering success, failure, skip, retry after a fix, and half-written artefacts; `run_batch_status_unit.py` uses the same fake driver for scenarios A–H and asserts on the final `_batch/summary.json` (all clean / one file `needs_review` / partial failure / reasons preserved / all failed / interrupted mid-way / legacy JSON / incomplete artefacts); the subtitle unit test points `ffprobe` at a non-existent program to verify that a sidecar subtitle still produces a transcript without a probe; the OCR, cross-check and five online suites only test pure functions or mock HTTP/ffmpeg, so they run whether or not the OCR runtime or yt-dlp is installed; `run_subtitle_unit.py` even checks the sha256 of the source JSON, confirming that export does not modify the original file.
+`run_skillmeta_unit.py` is the v1.6 regression: SKILL.md's `description` once contained `video links: resolving` inside an unquoted value, so YAML read it as a nested mapping and the whole frontmatter failed with `mapping values are not allowed in this context` — the Skill loaded silently nowhere (PR #1 added the quotes). Run against the old SKILL.md at `8e3a5a1` the suite reproduces exactly that error. `run_v16_unit.py` uses no network and no model; platform links are checked with a mocked `media_stream.probe` for the "stream URL + safe headers" assembly, and real platforms are only run manually before a release.
+
+None of the sixteen offline suites needs network, a model, a GPU or ffmpeg. The batch end-to-end case drives `main()` with a fake `transcribe.py`, covering success, failure, skip, retry after a fix, and half-written artefacts; `run_batch_status_unit.py` uses the same fake driver for scenarios A–H and asserts on the final `_batch/summary.json` (all clean / one file `needs_review` / partial failure / reasons preserved / all failed / interrupted mid-way / legacy JSON / incomplete artefacts); the subtitle unit test points `ffprobe` at a non-existent program to verify that a sidecar subtitle still produces a transcript without a probe; the OCR, cross-check and five online suites only test pure functions or mock HTTP/ffmpeg, so they run whether or not the OCR runtime or yt-dlp is installed; `run_subtitle_unit.py` even checks the sha256 of the source JSON, confirming that export does not modify the original file.
 
 `run_media_unit.py` is a different layer: it generates TS playlists with `EXT-X-DISCONTINUITY` (AAC 48 kHz mono → 44.1 kHz stereo, PTS reset) and fMP4 playlists (`EXT-X-MAP` change) with ffmpeg on the fly, serves them over loopback HTTP, decodes them with the real `media_stream.fetch_audio`, and checks timeline placement against audio blocks that change frequency every two seconds; missing and corrupt segments are carried through `online_transcribe` aggregation and `qc_check`. The ASR step in it is a fake model (MOCK) — **it is not an online-platform verification**; without ffmpeg it prints `SKIPPED` and exits 0.
 
@@ -878,7 +925,7 @@ python tests/run_smoke.py
 1. **Never break existing `--json` keys**: `error` / `red` / `warn` / `duration` / `has_timestamps` / `note` and all metric keys stay. New fields are additive only.
 2. **No hard dependencies, no network, no uploading material**: tests must stay zero-dependency and repeatable offline. yt-dlp is an **optional external tool**, not a hard dependency; `adapters/` and the online tests never touch the network.
 3. **No audio, model weights, transcripts, credentials, or absolute local paths in the repository.**
-4. **Keep `SKILL.md` lean** (now 175 lines): new details go down to `references/`, architecture notes go to `README.md`, and version planning goes to `ROADMAP.md`.
+4. **Keep `SKILL.md` lean** (now 179 lines): new details go down to `references/`, architecture notes go to `README.md`, and version planning goes to `ROADMAP.md`.
 5. **ERROR ≠ a wrong transcript**: ERROR is an input-data problem; RED needs human review. Neither may be described as "the transcript was wrong".
 
 Details in [`ROADMAP.md`](ROADMAP.md) section 3 and [`references/08-methodology.md`](references/08-methodology.md).
@@ -926,9 +973,10 @@ A: Not by default. probe_media only parses; online_transcribe.py fetches only th
 | Environment | Status | Notes |
 |---|---|---|
 | Windows 11 + Python 3.13 + NVIDIA GPU (CUDA 12.x / cuDNN 9, ≥ 8 GB VRAM) | **Measured** | All scripts, the main pipeline and the QC regression all ran on this configuration |
-| Same machine, CPU only (`--device cpu --compute int8`) | **Measured for single and batch** | About 2.6–2.9× real time; the QC regression set is mostly GPU batches |
+| Same machine, CPU only (`--device cpu --compute int8`) | **Measured for single and batch** | About 2.6–2.9× real time (turbo; default beam is 1 since v1.6); the QC regression set is mostly GPU batches |
+| ARM phone under proot, CPU only (small model) | **One community field report** (PR #2, `docs/实测报告_20261130_新闻周刊.md`) | 180 s of audio in 354 s; v1.6 added punctuation/t2s, the CPU default profile and the real check_env probe because of it. **Not the maintainer's verified environment** |
 | Windows 10 / other NVIDIA GPUs / < 6 GB VRAM | Not verified | Re-check against `references/06-environment.md`; when VRAM is short, switch to turbo or CPU |
-| Linux / macOS / AMD / Intel GPU | Not verified, not recommended to copy | DLL directories, PowerShell examples and user-level `site-packages` paths are all Windows-specific |
+| Linux / macOS / AMD / Intel GPU | Not verified, not recommended to copy | DLL directories, PowerShell examples and user-level `site-packages` paths are all Windows-specific; since v1.6 `check_env.py` disk roots and the CPU-only branch no longer assume Windows |
 | Python 3.14 / PyAV 19 / torch-based large models | Out of scope | Version pins in `references/03-parameters.md` |
 
 ### Online platform support
@@ -1078,7 +1126,7 @@ This repository is maintained by ChenChen913 as a personal project, with no comm
 
 - **Bugs and feature requests**: go to [Issues](https://github.com/ChenChen913/asr-transcription-skill/issues). Include the command, exit code, original error text, and the output of `check_env.py` (with local paths removed).
 - **PRs**: welcome, but there is no fixed process and no guarantee of timely handling. Open an issue first to explain what you are solving, so a large change is not rejected.
-- **Before submitting**: all fourteen offline test suites green, run once more with `PYTHONUTF8` / `PYTHONIOENCODING` cleared, and on a machine with ffmpeg also run `run_media_unit.py` (see [Development](#development)).
+- **Before submitting**: all sixteen offline test suites green, run once more with `PYTHONUTF8` / `PYTHONIOENCODING` cleared, and on a machine with ffmpeg also run `run_media_unit.py` (see [Development](#development)).
 - **Do not commit**: model weights, audio material, transcripts, credentials, absolute local paths.
 - **Do not add features just to support more models.** The goal of this repository is transcription quality and a reliable workflow, not model count.
 

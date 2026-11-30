@@ -61,6 +61,20 @@ GPU 相关：`nvidia-smi -q` 里 `Default Power Limit` 是默认值，**别把�
 - **不要用 HF 默认缓存目录**：Windows 未开开发者模式时建不了软链接，缓存会存两份。更省事的做法是**下载到普通目录，直接把目录路径传给模型构造函数**。
 - **许可证分两列**：代码许可证 ≠ 权重许可证。「代码 MIT / 权重自定义、商用需署名」这类组合很常见，别一律当 Apache-2.0。
 
+### 7.4 纯 CPU / 手机 proot / 非 Windows（v1.6）
+
+来源：`docs/实测报告_20261130_新闻周刊.md`（ARM 手机 proot、small 模型、180 s 音频 354 s）。这不是维护者的验证环境，下列做法是据此补的默认值，不是在该环境上复测过的数字。
+
+- **先过真探针**：`python scripts/check_env.py` 会用 ffmpeg 渲染 0.3 s 音频再让 ffprobe 读回；proot 里的假 ffprobe 能过 `-version`，过不了这个。探针 FAILED 就先修 ffmpeg，别去调模型参数。
+- **不写 `--beam-size`**：CPU 默认 `beam_size=1`（GPU 仍 5），JSON `params.beam_size_source` 会写 `cpu-default`。显式 `--beam-size 5` 才会回到报告里 354 s 的那档。
+- **模型选 small 或 turbo**：large-v3 在手机上不现实；显存 / 内存不足改 `--compute int8`。
+- **无标点与繁体**：small 模型常整段无标点并混繁体，`transcribe.py` 默认繁→简归一 + 无标点时规则补全（`text_norm` 块可查）；要关闭用 `--punct off` / `--no-simplified`。规则标点只补句末与连词，**不是模型判断**。
+- **专名**：`--vocab terms.txt`（每行一个，`#` 注释）注入提示词；赣州→干州这类错只是降低概率，仍要人工抽听。
+- **链接直接给**：`transcribe.py --wav <URL>`（≤ 1800 s 整段取流）、`extract_subs.py --input <URL>`；需要登录态加 `--cookies` / `--cookies-from-browser`。
+- **磁盘与路径**：`check_env.py` 的磁盘根目录按平台枚举（Linux `/`、`/home`、`/sdcard` 等），不再假定 `C:/ D:/`；`cleanup.py` 的临时目录前缀跨平台一致。
+- **没 NVIDIA 时 `check_env.py` 不再报三条 DLL 警告**，只提示 CPU-only 可用。
+- **体量与依赖锁**：仓库不瘦身、不加可选依赖分组，只在此记录（见 ROADMAP v1.6「未做」）。
+
 ---
 
 ---
