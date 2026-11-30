@@ -264,11 +264,15 @@ def run_windows(info, windows, args, opts, audio_dir, prompt):
         tl = fetched.get("timeline") if isinstance(fetched.get("timeline"), dict) else {}
         covered_total += audio_seconds
         spans.append((covered_start, covered_end))
-        for a, b in audio_intervals:
-            if float(b) > float(a):
-                audio_spans.append((round(float(a), 3), round(float(b), 3)))
-        for a, b in missing_intervals:
-            missing_all.append((round(float(a), 3), round(float(b), 3)))
+        # Do not reuse the name `a` here: it holds the ASR argparse.Namespace
+        # that tr.transcribe() reads. Rebinding it to an interval float made
+        # every window after the first fail with
+        # "'float' object has no attribute 'language'" (see run_v16 report).
+        for lo, hi in audio_intervals:
+            if float(hi) > float(lo):
+                audio_spans.append((round(float(lo), 3), round(float(hi), 3)))
+        for lo, hi in missing_intervals:
+            missing_all.append((round(float(lo), 3), round(float(hi), 3)))
         missing_segments_total += int(fetched.get("missing_segments") or 0)
         if fetched.get("incomplete"):
             incomplete_windows.append([ws, we])
