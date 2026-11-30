@@ -46,12 +46,14 @@
 
 | 项目 | 维护方 / 作者 | 官方地址 | 许可证 | 本文用到 |
 |---|---|---|---|---|
-| FFmpeg / ffprobe | FFmpeg 项目 | `https://ffmpeg.org/`（`https://github.com/FFmpeg/FFmpeg` 为镜像） | LGPL / GPL，**依构建选项而定**（GitHub 标 `NOASSERTION`） | §2 抽音频、§2.1 素材体检 |
+| FFmpeg / ffprobe | FFmpeg 项目 | `https://ffmpeg.org/`（`https://github.com/FFmpeg/FFmpeg` 为镜像） | LGPL / GPL，**依构建选项而定**（GitHub 标 `NOASSERTION`） | §2 抽音频、§2.1 素材体检；v1.3 起还用于抽帧、在线直链与 DASH 解码 |
+| yt-dlp（可选） | yt-dlp 社区 | `https://github.com/yt-dlp/yt-dlp` | Unlicense | v1.3 在线平台解析底座（通用 extractor）；缺失时明确报错并降级本地流程 |
 | ONNX Runtime | Microsoft | `https://github.com/microsoft/onnxruntime` | MIT | sherpa-onnx 与 OCR 的推理后端 |
 | NumPy | NumPy 社区 | `https://numpy.org/` | BSD-3-Clause | 随依赖带入 |
 | Pillow | Python Pillow 贡献者 | `https://python-pillow.org/` | MIT-CMU | `ocr_subs.py` 裁剪 / 缩放帧 |
 | RapidOCR | RapidAI | `https://github.com/RapidAI/RapidOCR` | Apache-2.0 | `ocr_subs.py` 的检测 + 识别封装（v0.7 起是正式通路，不再是「旁路」） |
 | Hugging Face Hub / `hf-mirror.com` | Hugging Face / 第三方镜像站 | `https://huggingface.co/` | 平台服务，非本文依赖 | §7.3 下载模型时的镜像与缓存说明 |
+| video-digest | ChenChen913（本项目作者） | `https://github.com/ChenChen913/video-digest` | MIT | v1.3 的架构参考：央视频签名算法、官方稿优先、三层路由；**未作为依赖安装**，其破坏性清理脚本与硬编码路径未迁移 |
 
 ### A.5 画面 OCR 的模型权重
 
@@ -63,6 +65,8 @@
 
 三个 ONNX 合计 13.08 MB，**随 `rapidocr_onnxruntime` 的 wheel 分发**，本仓库不重分发任何模型文件。这三个是**权重**，与 PaddleOCR 的代码许可分别核对；按 2026-11-06 的仓库信息为 Apache-2.0。
 
+> **v1.3 增补（2026-11-30）**：`yt-dlp` 与 `video-digest` 两行按当日 GitHub 仓库信息登记；`adapters/crypto.py` 的 AES-128-CBC 为按 FIPS-197 / SP800-38A 自行实现的纯 Python 代码（已过 NIST 向量），不含第三方代码。
+>
 > **免责与核对**：以上归属与许可证按 2026-11-05 的官方仓库信息登记，可能随组织调整、许可证变更而失效；商用前请以当次官方仓库和模型卡为准。本文不对上述项目主张任何权利，所有经验性结论（速度、资源、质检表现）是本文作者的实测记录，与项目官方无关。
 >
 > 核实局限：代码仓库信息均来自本次 GitHub REST API 一手查询；**SenseVoiceSmall 权重许可沿用同日早前对 HF 模型卡的核实结果（`license: other`），本次 HF API 抓取失败**，商用前必须打开模型卡再确认一次。Paraformer 权重许可、FFmpeg 具体构建所用条款同理按当次文件为准。

@@ -7,7 +7,7 @@
 
 `LICENSE` 中的 MIT 许可**仅覆盖**本仓库原有的文档、脚本与 Skill 结构与组织方式，
 即：`SKILL.md`、`README.md`、`README_EN.md`、`ROADMAP.md`、`NOTICE.md`、
-`references/`、`scripts/`、`tests/`、`docs/` 下的原创内容。
+`references/`、`scripts/`、`tests/`、`docs/`、`adapters/` 下的原创内容。
 
 ## 2. 不在授权范围内的部分
 
@@ -18,6 +18,8 @@
   三个 ONNX）——权重许可以各自模型卡或仓库为准。
 - 第三方推理引擎与运行时（例如 faster-whisper、CTranslate2、FunASR、
   llama.cpp / GGUF 运行时、ONNX Runtime、RapidOCR）。
+- 第三方平台解析工具与外部程序（例如 yt-dlp、FFmpeg / ffprobe）。
+  yt-dlp 是**可选**依赖，缺失时本地转写不受影响。
 - 上述项目自带的二进制、示例、测试数据与文档。
 
 **代码许可与模型权重许可是两件事**，必须分别核对。逐项目的维护方、地址、

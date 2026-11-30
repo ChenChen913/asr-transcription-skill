@@ -6,11 +6,11 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/python-3.13.x-3776ab.svg" alt="Python 3.13.x"></a>
   <img src="https://img.shields.io/badge/platform-Windows%2011%20%C2%B7%20verified-lightgrey.svg" alt="Platform: Windows 11, verified">
-  <img src="https://img.shields.io/badge/tests-1551%20offline%20assertions-brightgreen.svg" alt="1551 offline assertions">
+  <img src="https://img.shields.io/badge/tests-1928%20offline%20assertions-brightgreen.svg" alt="1928 offline assertions">
   <a href="https://github.com/ChenChen913/asr-transcription-skill/actions/workflows/tests.yml"><img src="https://github.com/ChenChen913/asr-transcription-skill/actions/workflows/tests.yml/badge.svg" alt="tests"></a>
 </p>
 
-给 Agent 加载的中文音视频转写技能包：**听**（语音转写）+ **看**（字幕轨抽取 / 画面 OCR）+ **互相校验**，附 1551 条离线断言。
+给 Agent 加载的中文音视频转写技能包：**听**（语音转写）+ **看**（字幕轨抽取 / 画面 OCR）+ **互相校验**，并且能直接吃在线视频链接——先解析平台、只取需要的片段，不下载整片。附 1928 条离线断言。
 
 > [!NOTE]
 > 本仓库由 AI 辅助开发，脚本与数字都经人工实测复核，过程记录在 [`ROADMAP.md`](ROADMAP.md)。未验证的平台不写成「已支持」，见[已知限制](#已知限制)。
@@ -48,6 +48,7 @@ python scripts/qc_check.py "out/01.json"
 
 - [为什么做这个项目](#为什么做这个项目)
 - [两种能力：听，和看](#两种能力听和看)
+- [在线视频：先解析，再按需取](#在线视频先解析再按需取)
 - [快速开始](#快速开始)
 - [用法](#用法)
 - [配置](#配置)
@@ -113,6 +114,47 @@ python scripts/qc_check.py "out/01.json"
 
 互校还会顺手回答两个问题：字幕整体比语音晚了几秒（剪辑过的短视频很常见），以及哪些数字、术语两边写法不同。
 
+## 在线视频：先解析，再按需取
+
+v1.3 起，输入可以是本地文件，也可以是一条视频链接。原则只有一句：**先看清楚是什么、有什么，再决定花多少成本**——不下载整片，不做"先转完再说"。
+
+```mermaid
+flowchart LR
+    U["视频链接"] --> P["probe_media.py<br/>平台解析 · 不下载"]
+    P --> D{"有官方字幕轨<br/>或用户官方稿？"}
+    D -->|"有且覆盖足够"| T["直接用文字<br/>（记录来源与覆盖率）"]
+    D -->|"没有 / 覆盖不足"| A["online_transcribe.py<br/>只取需要的时间窗"]
+    P --> F["frame_grab.py<br/>一帧只下一个分片"]
+    A --> S["同一套 transcribe<br/>模型 / 参数 / GPU 回退"]
+    S --> G["video_digest.py<br/>JSON + MD + 抽取式摘要"]
+    T --> G
+    F --> G
+    G --> Q["qc_check.py + 人工三查"]
+```
+
+**平台支持按实测分级**（2026-11-30，yt-dlp `2026.07.23.234303`；完整证据与复测命令见 [references/11-platforms.md](references/11-platforms.md)）：
+
+| 平台 | 状态 | 实测证据 |
+|---|---|---|
+| 央视频 | ✅ 已验证 | 专用适配器（纯 Python，不走 yt-dlp）。`yspapp.cn/6Ifc`《新闻周刊》2511.12 s / 1080p HLS 243 分片，窗口音频与抽帧真跑成功 |
+| B 站 | ✅ 已验证 | `BV1Xf1xzoEiG`，109.9 s，15 格式，无字幕，免 Cookie |
+| 微博 | ✅ 已验证 | 918 s，4 格式，免 Cookie |
+| 央视网 | ✅ 已验证 | 节目 5572.8 s，仅 460p HLS——**和央视频是两个平台** |
+| YouTube | ✅ 已验证 | 213 s，49 格式，多语言字幕（本机经系统代理） |
+| 腾讯视频 | ⚠️ 部分 | 能拿 720p 直链，但标题占位、时长 null |
+| 抖音 / 西瓜 / 优酷 / Vimeo | ⚠️ 需 Cookie | 平台明确要求登录态，按 needs_cookie 报，不伪造成功 |
+| 小红书 / 爱奇艺 | ❌ 当前失败 | No video formats found! / Can't find any video |
+| 快手 / 微信视频号 | ❌ 手动导入 | 无 extractor / 无公开播放地址；给录屏或本地导入提示 |
+
+**这条路径明确不做什么**：
+
+- **不绕过 DRM**（Widevine / PlayReady / FairPlay）。付费、加密、登录受限的内容只报"拿不到"，不猜不试。
+- **不下载整片**。41 分钟节目整片约 350 MB；两分钟 ASR 窗口 1–3 MB，一帧约 1 MB。做不到窗口取用时，先说明成本再决定。
+- **不把解析失败当"视频不存在"**。needs_cookie、unsupported、error 分开报，快手/视频号给手动导入路径。
+- **不假装理解画面**。没有视觉模型时，摘要只做文字抽取，summary.visual.available=false 并写原因。
+- **Cookie 不落盘、不进日志**。--cookies 只传文件路径，错误摘要输出前打码。
+
+
 ## 快速开始
 
 ### 前置要求
@@ -121,12 +163,13 @@ python scripts/qc_check.py "out/01.json"
 |---|---|
 | 系统 | Windows 11（唯一实测平台，其他平台见[已知限制](#已验证的平台)） |
 | Python | 3.13.x（2026-11-06 实测 3.13.14） |
-| FFmpeg | `ffmpeg` 与 `ffprobe` 都在 `PATH` |
+| FFmpeg | `ffmpeg` 与 `ffprobe` 都在 `PATH`。抽音频 / 字幕轨 / 抽帧 / 在线链路需要；纯 WAV 的单条转写与纯 WAV 批量不需要 |
+| yt-dlp（可选） | 只有在线平台解析需要；不装时本地转写照常，在线适配器会明确报错 |
 | GPU（可选） | NVIDIA，CUDA 12.x / cuDNN 9，显存 ≥ 8 GB；没有就加 `--device cpu` |
 | 模型 | 一个 CTranslate2 目录，含 5 个文件：`config.json` / `model.bin` / `preprocessor_config.json` / `tokenizer.json` / `vocabulary.json` |
 | 磁盘 | turbo 约 1.51 GiB、large-v3 约 2.88 GiB |
 
-模型权重**不在本仓库**，需要自己下载（Hugging Face 或镜像）。没有模型时，`check_env.py` 与六套测试仍可运行。
+模型权重**不在本仓库**，需要自己下载（Hugging Face 或镜像）。没有模型时，`check_env.py` 与十套测试仍可运行。
 
 ### 安装
 
@@ -135,6 +178,7 @@ git clone https://github.com/ChenChen913/asr-transcription-skill.git "$env:USERP
 cd "$env:USERPROFILE\.workbuddy\skills\asr-transcription"
 python -m pip install -r requirements.txt          # 听：faster-whisper / CTranslate2 / av
 python -m pip install -r requirements-ocr.txt      # 看：仅 ocr_subs.py 需要，可跳过
+python -m pip install yt-dlp                        # 在线平台解析（可选；B 站/微博/央视网/YouTube 等）
 ```
 
 版本都锁在文件里（`faster-whisper==1.2.1`、`ctranslate2==4.8.1`、`av<19`；OCR 侧 `rapidocr-onnxruntime==1.2.3`、`onnxruntime==1.24.2`，因为 rapidocr 2.x 改了返回结构）。
@@ -177,9 +221,22 @@ python scripts/qc_check.py "out/01.json"
 
 跑完看三处：`out/01.json`（结构化）、`out/01.md`（带时间戳的可读稿）、JSON 里的 `device` 字段（`cuda` 还是 `cpu`）。**不要只看命令行的 `--device` 入参**，回退过的任务实际设备在输出里。
 
+手头是一条视频链接时，先解析再决定花多少成本：
+
+```powershell
+# 1. 只解析，不下载：平台、标题、时长、流、字幕、状态
+python scripts/probe_media.py "https://www.bilibili.com/video/BV1Xf1xzoEiG"
+
+# 2. 只转写其中 20–50 秒，音频窗口只有几百 KB
+python scripts/online_transcribe.py "https://www.bilibili.com/video/BV1Xf1xzoEiG" --model "<模型目录>" --out "out/bili.json" --start 20 --end 50 --qc
+
+# 3. 要成品（文稿 + 抽帧 + 摘要 + 质检）就一条命令
+python scripts/video_digest.py "https://www.yspapp.cn/6Ifc" --out-dir "digest" --start 60 --end 140 --frames 4
+```
+
 ### 不想用 Skill 机制
 
-脚本都是普通 Python 3 程序，把仓库放在任意目录，直接 `python scripts/transcribe.py ...` 就能用，不需要 Agent 运行时。依赖只有两处：`transcribe.py` 要 faster-whisper / CTranslate2 + 模型，`ocr_subs.py` 要 `rapidocr_onnxruntime` 与 `onnxruntime`；其余五个脚本只用标准库。没装时会明确告诉你装什么，不会静默降级。
+脚本都是普通 Python 3 程序，把仓库放在任意目录，直接 `python scripts/transcribe.py ...` 就能用，不需要 Agent 运行时。依赖分三处：`transcribe.py` / `online_transcribe.py` 要 faster-whisper / CTranslate2 + 模型，`ocr_subs.py` 要 `rapidocr_onnxruntime` 与 `onnxruntime`，在线解析要 yt-dlp（可选）；`adapters/` 与其余脚本以标准库为主，`ffmpeg` 只在抽音频/抽帧时需要。没装时会明确告诉你装什么，不会静默降级。
 
 想在其他 Agent 工具里按 Skill 加载，按各自文档规定的目录与元数据放置。**本仓库只实测过 WorkBuddy 用户级 Skill，不声称对其他工具已兼容。**
 
@@ -196,7 +253,12 @@ python scripts/qc_check.py "out/01.json"
 | 批量转写 | 已自动化 | `scripts/batch_transcribe.py` |
 | 结果质检 | 已自动化 | `scripts/qc_check.py` |
 | 听看互校 | 已自动化 | `scripts/merge_sources.py` |
-| 回归测试 | 已自动化 | `tests/` 下六套 |
+| 平台解析（在线） | 已自动化，需 yt-dlp（央视频除外） | `scripts/probe_media.py`、`adapters/` |
+| 按窗口取流（在线） | 已自动化 | `scripts/media_stream.py` |
+| 抽帧 | 已自动化，需 FFmpeg | `scripts/frame_grab.py` |
+| 在线按需转写 | 已自动化 | `scripts/online_transcribe.py` |
+| 视频文稿/摘要编排 | 已自动化 | `scripts/video_digest.py` |
+| 回归测试 | 已自动化 | `tests/` 下十套 |
 | 抽音频、异源对照、差异对齐、精编、留痕 | Agent 工作流 | Skill 指导 Agent 调命令、判读结果；没有对应脚本 |
 | 首末段回听、建术语表、提供标准答案、商用许可核对 | 手动 | 需要人工判断 |
 
@@ -354,6 +416,86 @@ python scripts/merge_sources.py --heard "out/01.json" --seen "out/01-ocr.json" -
 - **断句不同不算矛盾**。一条字幕常盖住两段语音，按整句相似度算会打折，看起来像"说错了"。脚本改为看短的那边有多少字能在长的那边找到，命中 ≥ 80% 就降级成"接近"并注明原因；但如果少的是数字，仍然判"不一致"。
 
 
+### 在线视频解析
+
+拿到链接先别转写，先看清楚是什么、有什么：
+
+```powershell
+python scripts/probe_media.py --list-platforms                                   # 平台目录与工具可用性，不联网
+python scripts/probe_media.py "https://www.bilibili.com/video/BV1Xf1xzoEiG"      # 人类可读摘要
+python scripts/probe_media.py "https://www.yspapp.cn/6Ifc" --json                # 完整 MediaInfo
+python scripts/probe_media.py "https://weibo.com/..." --out-dir probe            # 每个目标写一份 JSON
+```
+
+返回统一 26 键 `MediaInfo`，关键几项：`platform` / `title` / `duration` / `formats` / `video_streams` / `audio_streams` / `subtitles` / `login_required` / `playlist` / `status` / `error` / `warnings`。`status` 只有五种，**失败原因分开报**，不混成一句「视频不可用」：
+
+| status | 含义 | 下一步 |
+|---|---|---|
+| `ok` | 解析成功，能拿到媒体 | 直接进转写/抽帧/摘要 |
+| `partial` | 拿到直链但元数据不全（如腾讯标题占位、时长 null） | 可用，但别信标题与时长 |
+| `needs_cookie` | 平台要登录态 | 用 `--cookies` 或 `--cookies-from-browser`，或按手动导入处理 |
+| `unsupported` | 没有可用解析路径（快手、视频号） | 走手动下载/录屏，再按本地文件处理 |
+| `error` | 解析器报错（站方改版、反爬、失效） | 报告原文错误；**不等于视频不存在** |
+
+退出码 `0` 全部可用、`1` 有不可用、`2` 探测过程异常。
+
+### 按窗口取流与抽帧
+
+`media_stream.py` 只取需要的那一段，不落整片：
+
+```powershell
+python scripts/media_stream.py "https://www.yspapp.cn/6Ifc" --list
+python scripts/media_stream.py "https://www.yspapp.cn/6Ifc" --audio "win.wav" --start 60 --end 75
+```
+
+`--audio` 拿到的是**精确裁剪**到窗口的 16 kHz 单声道 WAV（HLS 分片是原子的，覆盖范围可能更宽，但 WAV 一定裁到请求的起止）。实测：41 分钟节目整片约 350 MB，两分钟音频窗口 1–3 MB。HLS 的 master/media 清单、多清晰度、相对与绝对分片 URL、`EXT-X-MAP` 初始化段、`EXT-X-BYTERANGE`、`EXT-X-DISCONTINUITY`、AES-128 都处理；**DRM（Widevine / PlayReady / FairPlay）明确不支持，也不尝试绕过**。
+
+抽帧同样只取覆盖目标时间的那一个分片：
+
+```powershell
+python scripts/frame_grab.py "https://www.yspapp.cn/6Ifc" --out-dir frames --at 65,120
+python scripts/frame_grab.py "https://www.bilibili.com/video/BV1Xf1xzoEiG" --out-dir frames --count 4 --start 5 --end 60
+python scripts/frame_grab.py "loc.mp4" --out-dir frames --scene --start 0 --end 90
+```
+
+产物是 `frames/f_MMSS.jpg` 加一份 `frames/index.json`（每帧的时间、来源方法、字节数、指纹、所在分片）。重复帧用 8×8 RGB 指纹判近似（默认阈值 8.0），跳过的不写文件但记在 `duplicates` 里；`--reuse` 会复用 index 里已有的时间点，不重复下载。**一帧约 1 MB，抽 120 张也就一个分片量级。**
+
+### 在线按需转写
+
+```powershell
+python scripts/online_transcribe.py "https://www.bilibili.com/video/BV1Xf1xzoEiG" `
+    --model "D:\hf-models\faster-whisper-large-v3-turbo" --out "out/bili.json" `
+    --start 20 --end 50 --qc
+```
+
+它复用 `transcribe.py` 的模型加载、参数、GPU/CPU 回退与产物写入，**模型只加载一次**：长节目按 `--chunk` 切成多个窗口，逐窗口取音频、转写、时间戳加上窗口起点再合并。输出 JSON 与本地转写同 schema，额外多出：
+
+- `duration` 是**原始时间轴末尾**（不是窗口长度），`window{start,end,seconds}` 记窗口本身——这样 `qc_check.py` 的尾部/长间隙检查仍按真实时间轴算，密度检查按窗口内容时长算，短窗口（< 60 s）跳过密度告警。
+- `windows[]` 每个窗口的取音频方式、`covered_start/covered_end`、分片数、缺失分片、字节数、耗时；`failed_windows` 单窗口失败只记错误并继续。
+- `source` 块保留平台、标题、原始 URL、字幕轨等来源信息。
+
+退出码：`0` 成功、`2` 输入/模型不可用、`3` 设备失败、`4` GPU 与 CPU 都失败，全部窗口失败时返回非 0——**不产出半份假稿**。
+
+### 视频文稿与摘要
+
+```powershell
+python scripts/video_digest.py "https://www.yspapp.cn/6Ifc" --out-dir digest --start 60 --end 140 --frames 4
+python scripts/video_digest.py "https://www.youtube.com/watch?v=..." --mode auto --allow-auto-captions
+python scripts/video_digest.py "loc.mp4" --mode official --official-text "官方稿.srt" --no-frames
+```
+
+一条命令把「找文字 → 按需 ASR → 抽帧 → 摘要 → 质检」串起来，产物：
+
+| 文件 | 内容 |
+|---|---|
+| `digest.json` | 统一 JSON：来源、范围、`text_source`、`transcript`、`frames`、`summary`、`qc`、`warnings` |
+| `digest.md` | 可读文稿：头部来源与覆盖率、带时间戳正文、抽帧清单、摘要、质检摘要 |
+| `transcript.json/.md` | 走 ASR 时的原始转写产物（与 `transcribe.py` 同 schema） |
+| `frames/` | 抽到的帧与 `index.json` |
+
+文字来源按可信度排序：用户官方稿 > 平台官方字幕轨 > 本地字幕轨 > 平台自动字幕（需 `--allow-auto-captions`）> ASR。`assess_text` 会算覆盖率与密度，**只有时间轴可靠且覆盖 ≥ 80% 才认定「可靠全文」**，此时才跳过 ASR；用户提供的官方稿一律标 `reliable_full_text=false` 并提示「未与视频自动比对」。摘要只用抽取式方法（词频 + 位置加权），**没有视觉模型就不假装理解画面**：`summary.visual.available=false`，原因写在里面，画面只提供抽帧供人工看。
+
+
 ### 输出格式
 
 `transcribe.py` 的 JSON 只有段级时间戳，没有词级 `words`：
@@ -368,6 +510,21 @@ python scripts/merge_sources.py --heard "out/01.json" --seen "out/01-ocr.json" -
 | `load_s` / `asr_s` / `rtf_x` | 加载耗时 / 纯推理耗时 / 实时倍率。`asr_s` 不含加载 |
 | `fallback` / `fallback_load_s` | 非空表示回退过，含原始异常；后者是失败那次已完成的加载耗时 |
 | `error` | 失败原因，成功时为 `null` |
+
+在线/摘要产物的附加字段（原有键一个没动，新键都是附加）：
+
+| 字段 | 出现在 | 含义 |
+|---|---|---|
+| `source` | online_transcribe / digest | 平台、标题、原始 URL、适配器、字幕轨、状态 |
+| `window` | online_transcribe | `start` / `end` / `seconds` / `requested_start` / `requested_end`：处理范围 |
+| `windows[]` / `failed_windows[]` | online_transcribe | 每个窗口的取流方式、覆盖范围、字节数、耗时；失败窗口只记错不中断 |
+| `schema_version` | digest | 固定 `digest-1` |
+| `range` | digest | 处理范围与时间轴口径（始终 `original`） |
+| `text_source` | digest | 文字来自 `asr` / `platform-subtitle` / `local-subtitle` / `user-file` / `none`，含置信度、覆盖率、`reliable_full_text` |
+| `summary` | digest | `speech` / `official` / `visual`（不可用即 false + 原因）/ `combined` 四块 |
+| `frames` | digest | 抽帧数量、目录、每帧时间与文件 |
+| `qc` | digest / online_transcribe --qc | ASR 与文字各自的质检结果 |
+
 
 ### 转完必做三查
 
@@ -470,16 +627,79 @@ python scripts/merge_sources.py --heard "out/01.json" --seen "out/01-ocr.json" -
 | `check_env.py --models` | 无 | 要核验的模型目录，可多个 |
 | `check_env.py --json` | 关 | 机器可读输出 |
 
+### 在线脚本（probe_media / media_stream / frame_grab / online_transcribe / video_digest）
+
+五个脚本共用一组「来源参数」：`--cookies PATH` / `--cookies-from-browser SPEC` / `--timeout` / `--retries` / `--prefer-height` / `--max-height` / `--defn` / `--ffmpeg`。Cookie 只传路径，**不打印、不写进产物**。
+
+**probe_media.py**
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `target...` | 必填 | 视频 URL 或本地文件，可多个 |
+| `--json` | 关 | 输出完整 MediaInfo（26 键） |
+| `--all` | 关 | 跑一遍全部适配器，看每个平台各自怎么答 |
+| `--list-platforms` | 关 | 列出平台目录与工具可用性，不联网 |
+| `--out-dir` | 空 | 每个目标写一份 `.json`，便于复测对比 |
+| `--no-network` | 关 | 只做本地识别（离线测试用） |
+
+**media_stream.py**
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `--list` | 关 | 只列清单：清晰度、分片数、加密、时长 |
+| `--audio OUT.wav` | 空 | 取一段音频，转 16 kHz 单声道 WAV |
+| `--start` / `--end` | 0 / 片尾 | 窗口起止（秒）；单窗口上限 1800 s |
+| `--workers` | 4 | 分片并发数（上限 8） |
+| `--probe-json` | 空 | 复用 `probe_media --json` 的解析结果，避免重复解析 |
+| `--keep-temp` | 关 | 保留临时分片，排障用 |
+
+**frame_grab.py**
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `--at 65,120` / `--at 1:30` | 空 | 指定时间点抽帧 |
+| `--interval SEC` | 空 | 按间隔铺满 `--start/--end` |
+| `--count N` | 8 | 在范围内等距取 N 张 |
+| `--scene` | 关 | 按场景切换抽帧（本地用 FFmpeg 场景检测；在线按步长采样 + 去重） |
+| `--reuse` | 关 | 复用 `index.json` 里已有的时间点，不重抽 |
+| `--max-frames` | 120 | 数量上限（硬上限 500） |
+| `--no-dedup` / `--dedup-threshold` | 关 / 8.0 | 关闭去重 / 调整近似判定阈值 |
+
+**online_transcribe.py**
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `target` / `--out` / `--model` | 必填 | 来源、输出 JSON、CTranslate2 模型目录 |
+| `--start` / `--end` / `--chunk` | 0 / 片尾 / 600 | 处理范围与单窗口秒数（上限 1800） |
+| `--device` / `--compute` / `--no-fallback` | 同 `transcribe.py` | 模型只加载一次，窗口逐个转 |
+| `--audio-dir` / `--keep-audio` | 临时目录 / 关 | 窗口音频落地位置；默认转完即删 |
+| `--qc` | 关 | 转完顺手跑 `qc_check` 并把结果写进 `qc` 块 |
+
+**video_digest.py**
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `--mode auto` | auto | `auto` 按可靠文字决定是否 ASR；`transcript` 强制文字；`frames` 只要画面；`official` 只认官方稿 |
+| `--text-source` | auto | `asr` / `subtitle` / `file` |
+| `--official-text PATH` | 空 | 用户提供的官方稿（纯文本或字幕文件） |
+| `--allow-auto-captions` | 关 | 允许用平台机器识别字幕顶替 ASR（默认拒绝） |
+| `--frames N` / `--no-frames` | 8 / 关 | 抽帧数量；`--mode frames` 时默认必抽 |
+| `--summary-chars` / `--summary-sentences` | 600 / 6 | 抽屉式摘要字数与句数上限 |
+
+
 ## 项目结构
 
 ```text
 asr-transcription/
-├── SKILL.md                  # 主文件（106 行）：触发条件 + 流程骨架 + 路由表 + 三条铁律
+├── SKILL.md                  # 主文件（169 行）：触发条件 + 本地/在线双流程 + 路由表 + 三条铁律
 ├── README.md / README_EN.md  # 本文件与英文版
 ├── ROADMAP.md                # 版本记录、条件触发项、红线、维护自检
 ├── NOTICE.md                 # 授权范围与第三方归属声明
 ├── LICENSE                   # MIT
-├── references/               # 10 个文件，按问题路由，一次只读一个
+├── facts.md                  # README 的唯一事实来源：每个数字都附产生它的命令
+├── requirements.txt          # 听的版本锁（faster-whisper / CTranslate2 / av）
+├── requirements-ocr.txt      # 看的版本锁（rapidocr-onnxruntime / onnxruntime）
+├── references/               # 13 个文件，按问题路由，一次只读一个
 │   ├── 01-selection.md       # 选型、五问决策、参考量级
 │   ├── 02-workflow.md        # 标准流程、素材来源、批处理工程
 │   ├── 03-parameters.md      # 参数、GPU DLL、回退、版本锁
@@ -489,20 +709,42 @@ asr-transcription/
 │   ├── 07-pitfalls.md        # 踩坑清单
 │   ├── 08-methodology.md     # 方法论底线、未决事项
 │   ├── 09-attribution.md     # 第三方归属（本文表格的完整版）
-│   └── 10-commands.md        # 命令速查（bash + PowerShell）
+│   ├── 10-commands.md        # 命令速查（bash + PowerShell）
+│   ├── 11-platforms.md       # 平台支持矩阵：实测分级、证据、复测命令
+│   ├── 12-online-video.md    # 在线链路：解析、HLS 特性、按窗口取用、成本
+│   └── 13-official-text.md   # 文字来源优先级、覆盖率校验、摘要口径
+├── adapters/                 # 在线平台适配层（主要标准库，共 12 个模块）
+│   ├── base.py               # MediaInfo 26 键契约、状态常量、脱敏、归一化
+│   ├── net.py                # HTTP GET/HEAD、超时重试、大小上限、JSONP
+│   ├── crypto.py             # 纯 Python AES-128-CBC（HLS 解密与央视频签名）
+│   ├── hls.py                # m3u8 解析：master/media、MAP、BYTERANGE、AES-128、窗口
+│   ├── registry.py           # 目标分派、平台目录、手动导入提示、失败隔离
+│   ├── ytdlp_adapter.py      # 通用底座：yt-dlp 模块优先、CLI 回落、错误分类
+│   ├── yangshipin_adapter.py # 央视频专用（短链 → playvinfo → cKey 签名）
+│   ├── cctv_adapter.py       # 央视网专用（页面 guid → vdn 接口，备用 yt-dlp）
+│   ├── direct_adapter.py     # m3u8 / mpd / 直链视频与音频
+│   ├── local_adapter.py      # 本地文件：ffprobe 元数据 + 同目录字幕
+│   ├── tools.py              # 可执行文件探测、子进程封装
+│   └── __init__.py           # 包导出：resolve / resolve_all / list_platforms
 ├── scripts/
 │   ├── extract_subs.py       # 看：抽文本字幕轨，产出同 schema 的 JSON + MD
 │   ├── ocr_subs.py           # 看：画面硬字幕 OCR（PP-OCR，逐帧读下半幅）
 │   ├── merge_sources.py      # 听看互校，只列不一致的段落
 │   ├── transcribe.py         # 听：转写，产出 JSON + MD
 │   ├── batch_transcribe.py   # 串行批处理
-│   ├── qc_check.py           # 输入校验 + 四项粗筛 + 三查
-│   └── check_env.py          # 只读环境自检
-├── tests/                    # 六套零依赖测试，共 1551 条断言
+│   ├── qc_check.py           # 输入校验 + 四项粗筛 + 三查（含窗口口径）
+│   ├── check_env.py          # 只读环境自检
+│   ├── probe_media.py        # 在线：只解析，下载量为零
+│   ├── media_stream.py       # 在线：按窗口取音频 / 单帧，不落整片
+│   ├── frame_grab.py         # 抽帧：时间点/间隔/数量/场景 + 去重 + 索引
+│   ├── online_transcribe.py  # 在线按需转写：复用 transcribe 的模型与回退
+│   └── video_digest.py       # 编排：文字优先 → ASR → 抽帧 → 摘要 → 质检
+├── tests/                    # 十套零依赖测试，共 1928 条断言
 └── docs/
     ├── 转写经验_通用版.md      # 未拆分的完整原文；与 references 冲突时以 references 为准
     ├── 字幕识别与OCR_调研与设计.md  # 三条通路与实测数据；字幕轨 → v0.6，硬字幕 → v0.7
-    └── 参考项目评估_native-subtitle-quote-image.md  # 上游项目可移植技术评估（字幕带定位、帧差异度）
+    ├── 参考项目评估_native-subtitle-quote-image.md  # 上游项目可移植技术评估（字幕带定位、帧差异度）
+    └── 融合架构.md            # v1.3：八层抽象、video-digest 迁移/未迁移、关键决策
 ```
 
 三级加载：`name` + `description` 常驻 → 触发后读 `SKILL.md` → 只按需读一个 `references/` 文件。脚本可以直接执行，不必读进上下文。
@@ -512,27 +754,36 @@ asr-transcription/
 ### 测试
 
 ```powershell
-python -m compileall -q scripts tests
-python tests/run_smoke.py            # 质检契约：37 类输入 × 文本/JSON
+python -m compileall -q scripts tests adapters
+python tests/run_smoke.py            # 质检契约：40 类输入 × 文本/JSON
 python tests/run_transcribe_unit.py  # 回退决策、耗时口径、产物原子写入
-python tests/run_batch_unit.py       # 批处理规划、跳过判据、端到端集成
 python tests/run_subs_unit.py        # 字幕解析、选轨、外挂回落
+python tests/run_batch_unit.py       # 批处理规划、跳过判据、端到端集成
 python tests/run_ocr_unit.py         # 文本清洗、字幕带定位、cue 合并
 python tests/run_merge_unit.py       # 对齐、相似度分级、时间偏移、报告结构
+python tests/run_adapters_unit.py    # AES 向量、MediaInfo 契约、m3u8、适配器分派
+python tests/run_stream_unit.py      # 窗口取流、路由、分片缺失、HLS 解码参数
+python tests/run_frames_unit.py      # 抽帧规划、去重、索引、复用
+python tests/run_digest_unit.py      # 字幕解析、覆盖率评估、摘要、QC 窗口口径
 ```
 
-实跑结果（2026-11-06）：
+实跑结果（2026-11-30）：
 
 ```text
 40 cases x (text + --json), 1104 assertions, 0 failures.
 43 assertions, 0 failures.
-102 assertions, 0 failures.
 79 assertions, 0 failures.
-73 assertions, 0 failures.
-58 assertions, 0 failures.
+145 assertions, 0 failures.
+106 assertions, 0 failures.
+74 assertions, 0 failures.
+126 assertions, 0 failures.
+78 assertions, 0 failures.
+63 assertions, 0 failures.
+110 assertions, 0 failures.
+（合计 1928 条，0 failures）
 ```
 
-六套都不需要网络、模型、GPU 或 ffmpeg。批处理的端到端用例用一个假 `transcribe.py` 驱动 `main()`，覆盖成功、失败、跳过、修复后重试、半成品产物；字幕单测把 `ffprobe` 指向不存在的程序，验证外挂字幕在无探针时仍能成稿；OCR 与互校两套只测纯函数，所以装不装 OCR 运行时都能跑。
+十套都不需要网络、模型、GPU 或 ffmpeg。批处理的端到端用例用一个假 `transcribe.py` 驱动 `main()`，覆盖成功、失败、跳过、修复后重试、半成品产物；字幕单测把 `ffprobe` 指向不存在的程序，验证外挂字幕在无探针时仍能成稿；OCR、互校、四个在线套件只测纯函数或 mock 掉 HTTP/ffmpeg，所以装不装 OCR 运行时、有没有 yt-dlp 都能跑。
 
 ### Windows 上的「假绿」陷阱
 
@@ -548,9 +799,9 @@ python tests/run_smoke.py
 ### 改动红线
 
 1. **不破坏 `--json` 现有键**：`error` / `red` / `warn` / `duration` / `has_timestamps` / `note` 与全部指标键保留，新字段只能是附加。
-2. **不引入新依赖、不联网、不上传素材**：测试必须零依赖、可离线重复。
+2. **不引入硬依赖、不联网、不上传素材**：测试必须零依赖、可离线重复。yt-dlp 是**可选外部工具**，不是硬依赖；`adapters/` 与在线测试都不联网。
 3. **不放音频、模型权重、逐字稿、凭据或本机绝对路径进仓库**。
-4. **`SKILL.md` 保持精简**（106 行）：新增细节下放 `references/`，架构说明放 `README.md`，版本规划放 `ROADMAP.md`。
+4. **`SKILL.md` 保持精简**（169 行）：新增细节下放 `references/`，架构说明放 `README.md`，版本规划放 `ROADMAP.md`。
 5. **ERROR ≠ 判错**：ERROR 是输入数据问题，RED 是需人工复核。两者都不能写成「稿子转错了」。
 
 细节见 [`ROADMAP.md`](ROADMAP.md) 第三节与 [`references/08-methodology.md`](references/08-methodology.md)。
@@ -579,7 +830,16 @@ A：v0.5.1 已修。现在 `--force` 会把 JSON 和 MD 一起改名成 `.prev`�
 A：不能。准确率要有真人逐字校对的标准答案做分母。没有就只报「两边哪里不一样」加人工抽听。画面字幕 OCR 只能当旁证，不能当逐字真值。
 
 **Q：支持 mp3 / m4a 吗？**
-A：不支持直接喂。先 `ffmpeg -i in.m4a -vn -ac 1 -ar 16000 -c:a pcm_s16le out.wav`。`--pattern "*.m4a"` 只会把文件收进来，然后在解码时失败。
+A：看走哪条路径。单条 `transcribe.py` 只吃 16 kHz 单声道 WAV，要先用 `ffmpeg -i in.m4a -vn -ac 1 -ar 16000 -c:a pcm_s16le out.wav` 转一道；`batch_transcribe.py` 从 v1.3 起会把匹配到的 `.m4a/.mp3/.mp4/.mov/.mkv/.flac` 自动解成这种 WAV（缓存在 `_batch/audio/`，重跑复用），所以 `--pattern "*.m4a"` 在批量里可用。只有匹配到非 WAV 却没装 ffmpeg 时，批处理才会在开跑前以退出码 2 停下。
+
+**Q：解析失败了，是不是视频没了？**
+
+A：不是。先看 status：needs_cookie 是平台要登录态，unsupported 是没有可用解析路径（快手、视频号——给录屏或本地文件），error 才是解析器报错（站方改版、反爬、失效），partial 是拿到了流但元数据不全。四种含义不同，别把"没拿到播放地址"写成"视频不存在"。
+
+**Q：处理一条在线视频会把整片下下来吗？**
+
+A：默认不会。probe_media 只解析；online_transcribe.py 只取 --start/--end 那一段音频（41 分钟节目整片约 350 MB，两分钟窗口 1–3 MB）；frame_grab.py 一帧只下一个分片。media_stream.py 单窗口上限 1800 秒，超过就报错让你切窗口，不会悄悄下大文件。
+
 
 ## 已知限制
 
@@ -592,6 +852,21 @@ A：不支持直接喂。先 `ffmpeg -i in.m4a -vn -ac 1 -ar 16000 -c:a pcm_s16l
 | Windows 10 / 其他 NVIDIA 显卡 / 显存 < 6 GB | 未验证 | 按 `references/06-environment.md` 自行复核；显存不足改用 turbo 或 CPU |
 | Linux / macOS / AMD / Intel GPU | 未验证，不建议照抄 | DLL 目录、PowerShell 示例、用户级 `site-packages` 路径都是 Windows 特定 |
 | Python 3.14 / PyAV 19 / torch 系大模型 | 不在支持范围 | 版本锁见 `references/03-parameters.md` |
+
+### 在线平台支持
+
+在线解析结果按**实测**分级，不用"理论上支持"充数（完整证据、复测命令与注意事项见 [references/11-platforms.md](references/11-platforms.md)）：
+
+| 分级 | 平台 | 现状 |
+|---|---|---|
+| 已验证 | 央视频、B 站、微博、央视网、YouTube | 真实链接跑通元数据 / 流 / 字幕 / 音频 / 帧 / 转写；央视频与央视网是两套独立适配器 |
+| 部分支持 | 腾讯视频 | 能拿 720p 直链，但标题是占位、时长缺失，只当"有流"用 |
+| 需登录 Cookie | 抖音、西瓜、优酷、Vimeo | 适配器明确报 `needs_cookie`，可按需传 `--cookies`，不伪造成功 |
+| 当前失败 | 小红书、爱奇艺 | 站方反爬/改版，报解析错误，等上游或专用方案 |
+| 手动导入 | 快手、微信视频号 | 没有可用解析路径，给录屏/本地导入提示，转写能力不受影响 |
+
+快手、视频号这类平台**不是"不支持视频转写"**，只是拿不到播放地址：本地下载或录屏后按本地文件流程处理，效果一样。
+
 
 ### 能力边界
 
@@ -612,6 +887,13 @@ A：不支持直接喂。先 `ffmpeg -i in.m4a -vn -ac 1 -ar 16000 -c:a pcm_s16l
 - **SenseVoice 只当第二意见**。它输出没有可用时间戳，中英混读的专名明显弱于主力，不能单独出正式稿。
 - **模型要自己下**。仓库不含权重、不含音频、不含任何凭据。
 - **没有目录级汇总报表**。`_batch/summary.json` 是逐文件结果，不做跨目录统计。
+
+- **网页上的官方文字稿不会自动抓取**。搜索到同主题文章、或页面里有"文字实录"都不算数——可能不是同一期、可能只覆盖一个板块、可能没有时间轴。官方稿要用户下载或复制成文件，用 `--official-text` 传入，产物里会标 `user-file` 且 `reliable_full_text=false`（未与视频自动比对）。
+- **在线字幕只拿来当文字，不导出 SRT / VTT**。平台字幕轨可能带签名与时效，产物里只记语言、名称、格式与主机，不存完整 URL。
+- **DASH（.mpd）不自研解析**。交给 FFmpeg 处理，probe_media 会标成部分支持；HLS 才走自研的窗口取用。
+- **在线解析受站方改版影响**。今天能通的链接明天可能报 error，这是解析器问题、不是视频消失；重跑 probe_media --json 看具体错误分类。
+- **腾讯视频元数据不可信**；小红书、爱奇艺当前解析失败，这两类别把"没拿到"当成"视频没有内容"。
+
 
 ### 长视频与采样上限
 
@@ -671,6 +953,7 @@ python scripts/ocr_subs.py --input p1.mp4 p2.mp4 --out-dir out --language zh
 | llama.cpp / GGUF | ggml-org | https://github.com/ggml-org/llama.cpp | MIT | q8 量化模型与运行时基础 |
 | sherpa-onnx | k2-fsa | https://github.com/k2-fsa/sherpa-onnx | Apache-2.0 | SenseVoice / Paraformer 的 int8 ONNX 对照 |
 | Paraformer | modelscope/FunASR（阿里达摩院） | https://github.com/modelscope/FunASR | 代码 MIT / 权重按模型卡 | 「无标点」对照，不推荐单独使用 |
+| video-digest | ChenChen913（本项目作者） | https://github.com/ChenChen913/video-digest | MIT | v1.3 的架构参考：央视频签名算法、官方稿优先、三层路由；未作为依赖安装，破坏性清理脚本未迁移 |
 
 ### 仅在选型中提及、未采用
 
@@ -694,7 +977,8 @@ python scripts/ocr_subs.py --input p1.mp4 p2.mp4 --out-dir out --language zh
 
 | 项目 | 维护方 | 地址 | 许可证 | 用途 |
 |---|---|---|---|---|
-| FFmpeg / ffprobe | FFmpeg 项目 | https://www.ffmpeg.org/ | LGPL / GPL，依构建选项 | 抽音频、素材体检 |
+| FFmpeg / ffprobe | FFmpeg 项目 | https://www.ffmpeg.org/ | LGPL / GPL，依构建选项 | 抽音频、素材体检、抽帧、在线直链与 DASH 解码 |
+| yt-dlp（可选） | yt-dlp 社区 | https://github.com/yt-dlp/yt-dlp | Unlicense | 在线平台解析底座（B 站/微博/央视网/YouTube 等）；缺失时明确报错，不影响本地流程 |
 | ONNX Runtime | Microsoft | https://github.com/microsoft/onnxruntime | MIT | ONNX 对照方案的推理后端 |
 | NumPy | NumPy 社区 | https://numpy.org/ | BSD-3-Clause | 随依赖带入；OCR 路径逐帧处理图像 |
 | Pillow | Python Pillow 团队 | https://python-pillow.org/ | MIT-CMU | 抽帧后的裁剪与缩放（`ocr_subs.py`） |
@@ -705,6 +989,7 @@ python scripts/ocr_subs.py --input p1.mp4 p2.mp4 --out-dir out --language zh
 - `LICENSE` 的 MIT **只覆盖本仓库原创内容**：文档、脚本、Skill 结构与组织方式。
 - 第三方模型权重、推理引擎与运行时**不在授权范围内**，权利归各自维护方。
 - 本仓库**不包含**任何权重文件（`*.bin` / `*.gguf` / `*.onnx`）、音频素材、转写产物或凭据。
+- `adapters/crypto.py` 的 AES-128-CBC 是按 FIPS-197 / SP800-38A 自行实现的纯 Python 版本（过了 NIST 向量），不含第三方代码；在线平台解析调用可选的 yt-dlp，其许可见上表。
 - 转载或再分发请保留 `LICENSE` 与 `references/09-attribution.md` 的署名。
 
 署名口径以官方仓库 owner 为准；归属会迁移（SenseVoice 已从 `FunAudioLLM` 迁到 `QwenAudio`），用前请复核。核实日期 2026-11-05，来源为各项目 GitHub REST API 与官方模型卡。**SenseVoiceSmall 权重许可本次 HF API 抓取失败，沿用了同日早前的核实结果，商用前必须再打开模型卡确认。**
@@ -715,7 +1000,7 @@ python scripts/ocr_subs.py --input p1.mp4 p2.mp4 --out-dir out --language zh
 
 - **报问题、提需求**：到 [Issues](https://github.com/ChenChen913/asr-transcription-skill/issues)。请附命令、退出码、错误原文，以及 `check_env.py` 的输出（去掉本机路径）。
 - **PR**：欢迎，但没有固定流程，也不保证及时处理。改动前先开 Issue 说清要解决什么，避免大改被拒。
-- **提交前**：六套测试全绿，并在清空 `PYTHONUTF8` / `PYTHONIOENCODING` 的环境复跑一遍（见[开发](#开发)）。
+- **提交前**：十套测试全绿，并在清空 `PYTHONUTF8` / `PYTHONIOENCODING` 的环境复跑一遍（见[开发](#开发)）。
 - **不要提交**：模型权重、音频素材、逐字稿、凭据、本机绝对路径。
 - **不要为了接更多模型而加功能**。这个仓库的目标是转写质量与可靠工作流，不是模型数量。
 

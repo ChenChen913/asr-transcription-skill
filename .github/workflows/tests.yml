@@ -19,11 +19,12 @@ jobs:
           python-version: "3.13"
 
       - name: Syntax check
-        run: python -m compileall -q scripts tests
+        run: python -m compileall -q scripts tests adapters
 
       # No pip install, no model, no GPU, no network: that is the point of
-      # these six suites. check_env.py is not run because a CI box has no GPU
-      # and no model, so exit 1 there would be correct but useless.
+      # these ten suites. check_env.py is not run because a CI box has no GPU
+      # and no model, so exit 1 there would be correct but useless. The online
+      # suites mock HTTP/ffmpeg, so yt-dlp and ffmpeg are not required either.
       - name: Offline suites
         run: |
           python tests/run_smoke.py
@@ -32,3 +33,7 @@ jobs:
           python tests/run_batch_unit.py
           python tests/run_ocr_unit.py
           python tests/run_merge_unit.py
+          python tests/run_adapters_unit.py
+          python tests/run_stream_unit.py
+          python tests/run_frames_unit.py
+          python tests/run_digest_unit.py

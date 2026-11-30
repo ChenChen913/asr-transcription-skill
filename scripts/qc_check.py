@@ -48,6 +48,16 @@ Every other check - overlaps, long gaps, tail, prompt echoes - is
 source-independent and still runs. Density is skipped, not relaxed: inventing a
 second numeric band would imply a precision no measurement here supports.
 
+Windowed transcripts (scripts/online_transcribe.py) keep the ORIGINAL timeline
+and declare the slice in a "window" block:
+    {"duration": 80.0, "window": {"start": 60.0, "end": 80.0, "seconds": 20.0},
+     "segments": [{"s": 60.0, "e": 75.7, "t": "..."}, ...]}
+"duration" is the end of the timeline, so tail/overrun/gap arithmetic stays
+absolute; the density pair (chars/min, segments/min) is measured against the
+window span instead of the whole timeline, and a window shorter than 60 s skips
+those two warnings entirely - a 20 s slice legitimately holds 3 segments, which
+is 9 segments/min and would trip a band meant for whole programmes.
+
 Inputs WITHOUT real timestamps (single placeholder segment covering the whole
 audio, or "timestamps": false) are flagged: tail/gap metrics are N/A.
 
@@ -86,6 +96,7 @@ OVERRUN_LIMIT = 0.5          # strictly greater-than
 OVERLAP_EPS = 0.001          # ignore float noise, review only
 DEFAULT_CPM = (200.0, 450.0)
 DEFAULT_SPM = (15.0, 40.0)
+MIN_WINDOW_FOR_DENSITY = 60.0   # shorter slices: rates are sampling noise, not signals
 REPEAT_MIN_RUN = 20          # repeated characters before it is a loop, not laughter
 REPEAT_UNITS = (2, 3, 4, 5, 6, 8, 10, 12, 16, 20)
 _MISSING = object()
@@ -310,6 +321,19 @@ def check(path, gap_limit, tail_limit):
     minutes = dur / 60.0 if dur_ok else 0
     time_ok = dur_ok and ts_ok          # every time-based metric needs both
 
+    # A windowed transcript declares the slice it covers. Density is measured
+    # on that slice, never on the whole source timeline, and a very short slice
+    # is not asked to match whole-programme rates.
+    window = d.get("window")
+    win_span = None
+    if isinstance(window, dict):
+        ws, we = window.get("start"), window.get("end")
+        if is_finite_number(ws) and is_finite_number(we) and float(we) > float(ws):
+            win_span = float(we) - float(ws)
+    density_minutes = (win_span / 60.0) if win_span is not None else minutes
+    density_ok = density_minutes > 0
+    density_meaningful = win_span is None or win_span >= MIN_WINDOW_FOR_DENSITY
+
     gaps = [(segs[i + 1]["s"] - segs[i]["e"], segs[i]["e"], segs[i + 1]["s"])
             for i in range(len(segs) - 1)] if time_ok else []
     max_gap, gap_at = (max(gaps)[0], max(gaps)[1:]) if gaps else (0.0, (0, 0))
@@ -376,14 +400,19 @@ def check(path, gap_limit, tail_limit):
             warn.append("tail gap %.2fs > %.1fs (possible truncation)"
                         % (tail_gap, tail_limit))
 
-    cpm = len(norm) / minutes if minutes else 0
-    spm = len(segs) / minutes if minutes else 0
-    if dur_ok and not is_subs and not (DEFAULT_CPM[0] <= cpm <= DEFAULT_CPM[1]):
+    cpm = len(norm) / density_minutes if density_ok else 0
+    spm = len(segs) / density_minutes if density_ok else 0
+    if (density_ok and density_meaningful and not is_subs
+            and not (DEFAULT_CPM[0] <= cpm <= DEFAULT_CPM[1])):
         warn.append("char density %.1f/min outside %s" % (cpm, DEFAULT_CPM))
-    if (time_ok and not no_ts and not is_subs
+    if (density_ok and density_meaningful and time_ok and not no_ts and not is_subs
             and not (DEFAULT_SPM[0] <= spm <= DEFAULT_SPM[1])):
         warn.append("segments %.1f/min outside %s (check split style)"
                     % (spm, DEFAULT_SPM))
+    if not density_meaningful:
+        warn.append("window %.1f s < %.0f s: density checks skipped "
+                    "(short slice, rates are not comparable)"
+                    % (win_span, MIN_WINDOW_FOR_DENSITY))
 
     # Only heard text can loop: a subtitle track is copied from text and an OCR
     # line is read off a frame, so neither can repeat words the source never
