@@ -692,7 +692,7 @@ The five scripts share one set of "source parameters": `--cookies PATH` / `--coo
 
 ```text
 asr-transcription/
-├── SKILL.md                  # main file (169 lines): trigger conditions + dual local/online workflow + routing table + three hard rules
+├── SKILL.md                  # main file (115 lines): trigger conditions + dual local/online workflow + routing table + three hard rules
 ├── README.md / README_EN.md  # this file and the Chinese original
 ├── ROADMAP.md                # version log, conditional items, red lines, maintenance checks
 ├── NOTICE.md                 # scope of the licence and third-party attribution
@@ -802,7 +802,7 @@ python tests/run_smoke.py
 1. **Never break existing `--json` keys**: `error` / `red` / `warn` / `duration` / `has_timestamps` / `note` and all metric keys stay. New fields are additive only.
 2. **No hard dependencies, no network, no uploading material**: tests must stay zero-dependency and repeatable offline. yt-dlp is an **optional external tool**, not a hard dependency; `adapters/` and the online tests never touch the network.
 3. **No audio, model weights, transcripts, credentials, or absolute local paths in the repository.**
-4. **Keep `SKILL.md` lean** (169 lines): new details go down to `references/`, architecture notes go to `README.md`, and version planning goes to `ROADMAP.md`.
+4. **Keep `SKILL.md` lean** (115 lines): new details go down to `references/`, architecture notes go to `README.md`, and version planning goes to `ROADMAP.md`.
 5. **ERROR ≠ a wrong transcript**: ERROR is an input-data problem; RED needs human review. Neither may be described as "the transcript was wrong".
 
 Details in [`ROADMAP.md`](ROADMAP.md) section 3 and [`references/08-methodology.md`](references/08-methodology.md).

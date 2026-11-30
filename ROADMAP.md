@@ -28,33 +28,33 @@
 | **v1.0** | **2026-11-06** | **可用性整改（把「能跑」变成「别人也能装上跑」）**：新增 `requirements.txt` / `requirements-ocr.txt` 锁版本（OCR 侧原来完全没锁，rapidocr 2.x 会破坏返回结构）；README 补模型下载命令（`hf download mobiuslabsgmbh/faster-whisper-large-v3-turbo`，官方登记的 CT2 turbo 仓库）；`batch_transcribe.py` 支持视频——非 WAV 先用 ffmpeg 解到 `_batch/audio/` 并缓存，缺 ffmpeg 在开跑前退出 2；`check_env.py` 缺依赖 / 缺 ffmpeg / 模型不全时退出码改 1，可当门禁；`extract_subs.py` 四处「等 v0.7」的过时提示改为直接指向 `ocr_subs.py`；新增 `.github/workflows/tests.yml`（Windows runner，六套离线）；`facts.md` 数字全部刷新并入仓库。batch 测试 102 → 114，合计 1026+43+79+114+73+58 = **1393**。 |
 | **v1.1** | **2026-11-06** | **长片实测（把「>30 分钟未验证」变成有数据）**：D 盘 8 条素材共 776 分钟，抽帧确认后选 2 条全长听写（44.2 / 158.5 分钟）+ 4 条 10 分钟片段读字幕。三个真缺陷并修好：① 纯字幕画面被 60 分位字号切分砍掉大半框，导致有双语字幕的电影被判"无字幕带"——加严格路径失败后的原样重试；② 窄裁剪把中英两行并成一个框读成乱码——数 y 层识别双行，改用整块下半幅检测 + 接受范围覆盖两行；③ 长片配乐段解码器整段复读（8 段 / 1066 字），旧质检只泛泛报密度低——新增 REPEAT LOOP。另把"英文原声 + 中文字幕"的互校从"可能不是同一个文件"改成明说语言不同。测试 1104+43+79+114+80+65 = **1485**。 |
 | **v1.2** | **2026-11-06** | **按第二轮代码审查整改（5 条意见全部核实成立，1 条只采纳一半）**：① 固定文案过滤从"全局文字集合"改为 `(槽位, 帧)` 删除掩码，不再误删后面出现的同句台词；② `merge_sources.load()` 拒绝无效时间轴，不再 `max(e,s)` 夹值 + 静默排序；③ `--max-frames` 降频到 ≤0.5 fps 时明确标记低覆盖率（参数 / MD / 控制台）并给出分段做法，**不**做成自动分段；④ 音频解码改为临时文件 + `wave` 完整性校验 + 原子替换，残缺缓存触发重解码；⑤ `stage_aside()` 备份失败回滚并让任务失败，不再静默吞异常。六套测试 1104+43+79+145+106+74 = **1551**。 |
-| **v1.3** | **2026-11-30** | **融合在线视频（承接 video-digest）**：新增 \`adapters/\` 12 个文件——统一 \`MediaInfo\` 26 键契约、纯 Python AES-128、自研 HLS 解析（master/媒体清单、EXT-X-MEDIA 音频轨、EXT-X-MAP、BYTERANGE、DISCONTINUITY、分片缺失容忍）、平台目录与失败分类、本地/直链/yt-dlp/央视频（pure Python 重写 ysp.js 签名）/央视网适配器；新增 5 个 CLI：\`probe_media.py\`（只解析不下载）、\`media_stream.py\`（按窗口取音频/帧）、\`frame_grab.py\`（四种抽帧 + 去重 + 索引）、\`online_transcribe.py\`（复用 transcribe 的模型与回退，模型只建一次，时间戳绝对化）、\`video_digest.py\`（文字稿/字幕优先 + 抽帧 + 摘要 + QC 编排）。\`qc_check.py\` 增加 \`window\` 口径（短窗口不再误报密度/尾部）。新增 4 套离线测试 377 断言，十套合计 **1928**。平台实测分级：央视频 / B 站 / 微博 / 央视网 / YouTube 已验证；抖音 / 西瓜 / 优酷 / Vimeo 需 Cookie；腾讯部分支持；小红书 / 爱奇艺当前失败；快手 / 视频号手动导入。新增 \`references/11-platforms.md\`、\`12-online-video.md\`、\`13-official-text.md\` 与 \`docs/融合架构.md\`；SKILL/README（中英）/facts 同步。**未迁移** video-digest 的 \`cleanup.sh\`（pip uninstall / 清缓存）与硬编码 Android 路径；不保留两套 ASR、不下载整片、不绕 DRM。 |
+| **v1.3** | **2026-11-30** | **融合在线视频（承接 video-digest）**：新增 `adapters/` 12 个文件——统一 `MediaInfo` 26 键契约、纯 Python AES-128、自研 HLS 解析（master/媒体清单、EXT-X-MEDIA 音频轨、EXT-X-MAP、BYTERANGE、DISCONTINUITY、分片缺失容忍）、平台目录与失败分类、本地/直链/yt-dlp/央视频（pure Python 重写 ysp.js 签名）/央视网适配器；新增 5 个 CLI：`probe_media.py`（只解析不下载）、`media_stream.py`（按窗口取音频/帧）、`frame_grab.py`（四种抽帧 + 去重 + 索引）、`online_transcribe.py`（复用 transcribe 的模型与回退，模型只建一次，时间戳绝对化）、`video_digest.py`（文字稿/字幕优先 + 抽帧 + 摘要 + QC 编排）。`qc_check.py` 增加 `window` 口径（短窗口不再误报密度/尾部）。新增 4 套离线测试 377 断言，十套合计 **1928**。平台实测分级：央视频 / B 站 / 微博 / 央视网 / YouTube 已验证；抖音 / 西瓜 / 优酷 / Vimeo 需 Cookie；腾讯部分支持；小红书 / 爱奇艺当前失败；快手 / 视频号手动导入。新增 `references/11-platforms.md`、`12-online-video.md`、`13-official-text.md` 与 `docs/融合架构.md`；SKILL/README（中英）/facts 同步。**未迁移** video-digest 的 `cleanup.sh`（pip uninstall / 清缓存）与硬编码 Android 路径；不保留两套 ASR、不下载整片、不绕 DRM。 |
 
 ### v1.3 融合 video-digest：在线视频进入同一条流水线（2026-11-30）
 
-**起点**：另一个同作者项目 \`video-digest\`（MIT）已经能"给一条央视频链接，产出官方稿+抽帧+转写"。它的问题也明确：Node 脚本、\`cleanup.sh\` 会 \`pip uninstall\` 用户依赖、路径写死 Android、自带第二套 faster-whisper 调用。这一版把它**重构进主项目**，而不是把两个目录拼在一起。
+**起点**：另一个同作者项目 `video-digest`（MIT）已经能"给一条央视频链接，产出官方稿+抽帧+转写"。它的问题也明确：Node 脚本、`cleanup.sh` 会 `pip uninstall` 用户依赖、路径写死 Android、自带第二套 faster-whisper 调用。这一版把它**重构进主项目**，而不是把两个目录拼在一起。
 
-**架构**：八层抽象（输入来源 / 平台解析 / 媒体处理 / ASR / 字幕·OCR / 内容整合 / QC / 统一输出），详见 \`docs/融合架构.md\`。新增代码全部标准库优先：AES-128 自带实现（\`adapters/crypto.py\`，过 NIST SP800-38A 向量），不引入 cryptography 硬依赖；yt-dlp 作为**可选**适配器底座，没装时本地能力不受影响。
+**架构**：八层抽象（输入来源 / 平台解析 / 媒体处理 / ASR / 字幕·OCR / 内容整合 / QC / 统一输出），详见 `docs/融合架构.md`。新增代码全部标准库优先：AES-128 自带实现（`adapters/crypto.py`，过 NIST SP800-38A 向量），不引入 cryptography 硬依赖；yt-dlp 作为**可选**适配器底座，没装时本地能力不受影响。
 
 **平台结论（只写真跑过的，2026-11-30，yt-dlp 2026.07.23.234303）**：
 
 | 平台 | 状态 | 证据 |
 |---|---|---|
-| 央视频 | ✅ 已验证 | \`yspapp.cn/6Ifc\`《新闻周刊》20261128，2511.12 s，1080p HLS 243 分片；窗口音频与抽帧真跑成功 |
-| B 站 | ✅ 已验证 | \`BV1Xf1xzoEiG\`，109.9 s，15 格式，无字幕，免 Cookie |
+| 央视频 | ✅ 已验证 | `yspapp.cn/6Ifc`《新闻周刊》20261128，2511.12 s，1080p HLS 243 分片；窗口音频与抽帧真跑成功 |
+| B 站 | ✅ 已验证 | `BV1Xf1xzoEiG`，109.9 s，15 格式，无字幕，免 Cookie |
 | 微博 | ✅ 已验证 | 918 s，4 格式，免 Cookie |
-| 央视网 | ✅ 已验证 | \`tv.cctv.com\` 节目 5572.8 s，仅 460p HLS，无字幕；与央视频是两个平台 |
+| 央视网 | ✅ 已验证 | `tv.cctv.com` 节目 5572.8 s，仅 460p HLS，无字幕；与央视频是两个平台 |
 | YouTube | ✅ 已验证 | 213 s，49 格式，多语言字幕；本机经系统代理 |
 | 腾讯视频 | ⚠️ 部分 | 能拿 720p 直链，但标题占位、时长 null |
 | 抖音 / 西瓜 / 优酷 / Vimeo | ⚠️ 需 Cookie | yt-dlp 明确报需要登录态；不伪造成功 |
-| 小红书 / 爱奇艺 | ❌ 失败 | \`No video formats found!\` / \`Can't find any video\` |
+| 小红书 / 爱奇艺 | ❌ 失败 | `No video formats found!` / `Can't find any video` |
 | 快手 / 微信视频号 | ❌ 手动导入 | 无 extractor / 无公开播放地址，给录屏或本地导入提示 |
 
 **保留不动**：原有 7 个脚本接口、JSON schema、原子写入、GPU→CPU 回退、六套既有测试（1551 断言）逐条通过。
 
-**删除/未迁移**：\`ysp.js\`（Node/ESM）→ 纯 Python 适配器；\`stream_asr.py\`（第二套 WhisperModel）→ 复用 \`transcribe.py\`；\`frames.py\` → 通用取流 + 抽帧；\`cleanup.sh\` 的全局卸载/清缓存与硬编码 \`/sdcard\`、\`/root/workspace\` 路径 → 不迁移，改为任务目录内临时文件；\`package.json {"type":"commonjs"}\` 补丁随 Node 代码消失。
+**删除/未迁移**：`ysp.js`（Node/ESM）→ 纯 Python 适配器；`stream_asr.py`（第二套 WhisperModel）→ 复用 `transcribe.py`；`frames.py` → 通用取流 + 抽帧；`cleanup.sh` 的全局卸载/清缓存与硬编码 `/sdcard`、`/root/workspace` 路径 → 不迁移，改为任务目录内临时文件；`package.json {"type":"commonjs"}` 补丁随 Node 代码消失。
 
-**测试**：新增 \`run_adapters_unit.py\` 126、\`run_stream_unit.py\` 78、\`run_frames_unit.py\` 63、\`run_digest_unit.py\` 110，合计 1928；CI 从六套扩到十套，全部 mock 网络与 ffmpeg。真实链路另做：央视频窗口 ASR（60–80 s，GPU cuda/float16，1.26 s / 98 字）、B 站窗口 ASR、YouTube 平台字幕跳过 ASR、\`video_digest\` 三种模式与本地文件实跑。
+**测试**：新增 `run_adapters_unit.py` 126、`run_stream_unit.py` 78、`run_frames_unit.py` 63、`run_digest_unit.py` 110，合计 1928；CI 从六套扩到十套，全部 mock 网络与 ffmpeg。真实链路另做：央视频窗口 ASR（60–80 s，GPU cuda/float16，1.26 s / 98 字）、B 站窗口 ASR、YouTube 平台字幕跳过 ASR、`video_digest` 三种模式与本地文件实跑。
 
 **已知缺口**：网页官方文字稿不自动抓取（需人工/Agent 核对后作文件输入）；DASH 不自研；字幕导出 SRT/VTT 未做（JSON 已有段级时间轴）；腾讯等部分平台元数据不全。
 

@@ -691,7 +691,7 @@ python scripts/video_digest.py "loc.mp4" --mode official --official-text "官方
 
 ```text
 asr-transcription/
-├── SKILL.md                  # 主文件（169 行）：触发条件 + 本地/在线双流程 + 路由表 + 三条铁律
+├── SKILL.md                  # 主文件（115 行）：触发条件 + 本地/在线双流程 + 路由表 + 三条铁律
 ├── README.md / README_EN.md  # 本文件与英文版
 ├── ROADMAP.md                # 版本记录、条件触发项、红线、维护自检
 ├── NOTICE.md                 # 授权范围与第三方归属声明
@@ -801,7 +801,7 @@ python tests/run_smoke.py
 1. **不破坏 `--json` 现有键**：`error` / `red` / `warn` / `duration` / `has_timestamps` / `note` 与全部指标键保留，新字段只能是附加。
 2. **不引入硬依赖、不联网、不上传素材**：测试必须零依赖、可离线重复。yt-dlp 是**可选外部工具**，不是硬依赖；`adapters/` 与在线测试都不联网。
 3. **不放音频、模型权重、逐字稿、凭据或本机绝对路径进仓库**。
-4. **`SKILL.md` 保持精简**（169 行）：新增细节下放 `references/`，架构说明放 `README.md`，版本规划放 `ROADMAP.md`。
+4. **`SKILL.md` 保持精简**（115 行）：新增细节下放 `references/`，架构说明放 `README.md`，版本规划放 `ROADMAP.md`。
 5. **ERROR ≠ 判错**：ERROR 是输入数据问题，RED 是需人工复核。两者都不能写成「稿子转错了」。
 
 细节见 [`ROADMAP.md`](ROADMAP.md) 第三节与 [`references/08-methodology.md`](references/08-methodology.md)。
