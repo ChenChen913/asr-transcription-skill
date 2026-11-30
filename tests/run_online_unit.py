@@ -196,6 +196,32 @@ def test_run_windows_mapping(tmpdir):
     eq(sorted(os.listdir(tmpdir)), [], "window WAVs are removed by default")
 
 
+def test_run_windows_reuses_args_on_every_window(tmpdir):
+    """Regression: the per-window interval loops reused the name `a`, which held
+    the ASR argparse.Namespace. From window 2 on, `a` was a float and
+    tr.transcribe() died with "'float' object has no attribute 'language'".
+
+    The fake ASR below reads a.language exactly like the real transcribe() does,
+    so the shadowing is caught without a model or a network call.
+    """
+    args = fake_args()
+    seen = []
+
+    def fake_asr(model, wav, a, prompt):
+        seen.append(getattr(a, "language", "<missing>"))
+        return [fake_seg(0.0, 1.0)], {"language": "zh"}
+
+    with mock.patch.object(ot.tr, "build_model", lambda *a, **k: object()), \
+         mock.patch.object(ot.tr, "transcribe", fake_asr), \
+         mock.patch.object(ms, "fetch_audio", fake_fetch([])):
+        result = ot.run_windows(None, [(0.0, 10.0), (10.0, 20.0)],
+                                args, {}, tmpdir, "prompt")
+
+    eq(seen, ["zh", "zh"], "every window receives the ASR namespace, not a float")
+    eq(result["failed"], [], "no window fails on the second iteration")
+    eq(len(result["items"]), 2, "both windows produce segments")
+
+
 def test_summarize(tmpdir):
     args = fake_args()
     cols = {"device": "cpu", "compute": "int8", "fallback": None,
@@ -267,6 +293,7 @@ def main():
         test_plan_windows()
         test_judge_status()
         test_run_windows_mapping(tmpdir)
+        test_run_windows_reuses_args_on_every_window(tmpdir)
         test_summarize(tmpdir)
     print("\nrun_online_unit: %d passed, %d failed" % (PASS, len(FAILS)))
     if FAILS:
