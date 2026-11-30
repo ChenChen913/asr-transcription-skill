@@ -77,6 +77,29 @@ NOTFOUND_HINTS = ("http error 404", "not found", "does not exist", "已删除",
 
 WINDOWABLE_PROTOCOLS = ("m3u8", "hls")
 
+# A cookie wall and a broken cookie reader both end up as needs_cookie, but the
+# user's next move is different. Measured 2026-11-30 on this machine: Chrome
+# said "Could not copy Chrome cookie database" (yt-dlp #7271) and Edge said
+# "Failed to decrypt with DPAPI" (yt-dlp #10927) - neither is the site asking
+# for a login, and telling the user to "log in" sends them in circles.
+COOKIE_FIXES = (
+    ("could not copy chrome cookie database",
+     "Chrome 的 cookie 库被占用或新版加密：先完全退出 Chrome 再试，"
+     "或导出 cookies.txt 后传 --cookies"),
+    ("failed to decrypt with dpapi",
+     "浏览器 cookie 用 Windows DPAPI 加密，yt-dlp 解不开："
+     "用浏览器扩展导出 Netscape 格式的 cookies.txt 后传 --cookies"),
+    ("could not find", "没找到该浏览器的 cookie 库：确认浏览器已安装且登录过至少一次"),
+)
+
+
+def _cookie_fix(message):
+    low = (message or "").lower()
+    for needle, fix in COOKIE_FIXES:
+        if needle in low:
+            return fix
+    return None
+
 
 class YtdlpError(Exception):
     def __init__(self, message, kind="error"):
@@ -329,8 +352,11 @@ def probe(target, opts=None):
     except YtdlpError as exc:
         kind = exc.kind
         if kind == "needs_cookie":
-            return _fail(platform, label, url, base.STATUS_NEEDS_COOKIE,
-                         "该平台需要登录 Cookie：%s" % exc)
+            message = "该平台需要登录 Cookie：%s" % exc
+            fix = _cookie_fix(str(exc))
+            if fix:
+                message += "；" + fix
+            return _fail(platform, label, url, base.STATUS_NEEDS_COOKIE, message)
         if kind == "unavailable":
             return _fail(platform, label, url, base.STATUS_ERROR,
                          "yt-dlp 不可用：%s" % exc)

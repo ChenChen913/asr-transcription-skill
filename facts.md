@@ -59,9 +59,9 @@
    | onnxruntime | 1.24.2（可选） | OCR / ONNX 推理后端 |
    | yt-dlp | 2026.07.23.234303（可选） | 在线平台解析（B 站 / 微博 / 央视网 / YouTube 等） |
    | torch | 不安装 | 刻意排除的重依赖 |
-10. **环境变量 / 配置项**：**无业务环境变量**。代码只用到 `PATH`（找 CUDA DLL / ffmpeg / ffprobe / yt-dlp）与子进程的 `PYTHONUTF8` / `PYTHONIOENCODING`；所有参数走命令行，无配置文件、无 API key。
+10. **环境变量 / 配置项**：**无业务配置文件、无 API key**。代码会读 `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY`（可选，仅用于把它透传给 ffmpeg，ffmpeg 自己不读这些变量），以及 `PATH`（找 CUDA DLL / ffmpeg / ffprobe / yt-dlp）与子进程的 `PYTHONUTF8` / `PYTHONIOENCODING`；其余参数全走命令行。
 11. **CLI 参数**（14 个 CLI 的 `--help` 逐字核对，2026-11-30；`task_status.py` / `text_norm.py` 是共享模块，无命令行）：
-    - `transcribe.py`：`--wav`*（WAV / 本地视频音频 / http(s) 链接）`--model`* `--out`* `--tag`(默认 `""`) `--device {cuda,cpu}`(cuda) `--compute`(cuda=float16 / cpu=int8) `--language`(zh) `--beam-size`(cuda 5 / cpu 1) `--min-silence`(300) `--no-vad` `--no-prompt` `--vocab` `--punct {auto,rule,off}`(auto) `--no-simplified` `--hallucination-silence-threshold` `--cpu-threads`(8) `--no-fallback` `--ffmpeg`(ffmpeg) `--keep-audio` `--cookies` `--cookies-from-browser`
+    - `transcribe.py`：`--wav`*（WAV / 本地视频音频 / http(s) 链接）`--model`* `--out`* `--tag`(默认 `""`) `--device {cuda,cpu}`(cuda) `--compute`(cuda=float16 / cpu=int8) `--language`(auto) `--beam-size`(cuda 5 / cpu 1) `--min-silence`(300) `--no-vad` `--no-prompt` `--vocab` `--punct {auto,rule,off}`(auto) `--no-simplified` `--hallucination-silence-threshold` `--cpu-threads`(8) `--no-fallback` `--ffmpeg`(ffmpeg) `--keep-audio` `--cookies` `--cookies-from-browser`
     - `batch_transcribe.py`：`--input`* `--out-dir`* `--model`（`--dry-run` 时可省）`--pattern`(默认 WAV + 常见视频/音频容器，非 WAV 自动 ffmpeg 解码) `--recursive` `--force` `--dry-run` `--timeout`(1800 s/文件) `--device` `--compute` `--language`
     - `qc_check.py`：`files...`* `--gap`(8.0) `--tail`(10.0) `--json`
     - `check_env.py`：`--models` `--json` `--infer-model`（v1.6：真加载模型推理 1 s）
@@ -70,9 +70,9 @@
     - `ocr_subs.py`：`--input`* `--out-dir` `--fps`(1.0) `--region`(0.50,0.995) `--min-score`(0.5) `--language`(zh) `--no-band` `--calib-frames` `--max-frames` `--recursive` `--list` `--force` `--timeout` `--ffmpeg` `--ffprobe`
     - `merge_sources.py`：`--heard`* `--seen`* `--out`* `--agree`(0.85) `--near`(0.55) `--limit`(40) `--title`
     - `probe_media.py`：`target...`* `--json` `--all` `--list-platforms` `--out-dir` `--prefer-height` `--max-height` `--defn` `--cookies` `--cookies-from-browser` `--timeout` `--no-network`
-    - `media_stream.py`：`target`* `--list` `--json` `--audio OUT` `--start` `--end` `--probe-json` `--prefer-height` `--max-height` `--defn` `--cookies` `--cookies-from-browser` `--timeout` `--workers` `--keep-temp`
+    - `media_stream.py`：`target`* `--list` `--json` `--audio OUT` `--start` `--end` `--probe-json` `--prefer-height` `--max-height` `--defn` `--cookies` `--cookies-from-browser` `--timeout` `--workers` `--proxy` `--no-proxy` `--keep-temp`
     - `frame_grab.py`：`target`* `--out-dir`(frames) `--at` `--interval` `--count` `--scene` `--scene-threshold`(0.30) `--scene-step`(10.0) `--start` `--end` `--width`(960) `--max-frames`(120，硬上限 500) `--no-dedup` `--dedup-threshold`(8.0) `--reuse` `--index` `--json` + 通用网络参数
-    - `online_transcribe.py`：`target`* `--model`* `--out`* `--tag` `--start`(0) `--end` `--chunk`(600) `--device` `--compute` `--language` `--beam-size` `--min-silence` `--no-vad` `--no-prompt` `--hallucination-silence-threshold` `--cpu-threads` `--no-fallback` `--audio-dir` `--keep-audio` `--qc` `--json` + 通用网络参数
+    - `online_transcribe.py`：`target`* `--model`* `--out`* `--tag` `--start`(0) `--end` `--chunk`(600) `--device` `--compute` `--language`(auto) `--beam-size` `--min-silence` `--no-vad` `--no-prompt` `--hallucination-silence-threshold` `--cpu-threads` `--no-fallback` `--audio-dir` `--keep-audio` `--proxy` `--no-proxy` `--qc` `--json` + 通用网络参数
     - `video_digest.py`：`target`* `--out-dir`(digest) `--mode {auto,transcript,frames,official}` `--text-source {auto,asr,subtitle,file}` `--official-text` `--subtitle-lang` `--allow-auto-captions` `--force-asr` `--no-asr` `--start/--end/--chunk` `--model` `--frames`(8) `--no-frames` `--at/--interval/--scene` `--width` `--max-frames` `--summary-chars` `--summary-sentences` `--no-qc` `--tag` `--json` + 通用网络参数
     - `to_subtitle.py`：`inputs...`* `--out-dir`(默认与 JSON 同目录) `--format {srt,vtt,both}`(both) `--force` `--json`
 12. **退出码**（逐条读 `sys.exit`）：

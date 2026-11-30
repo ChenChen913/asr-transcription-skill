@@ -210,9 +210,26 @@ def load_vocab(path):
     return terms
 
 
+def resolve_language(value):
+    """'auto' / '' / None -> None (let faster-whisper detect), else the code.
+
+    Measured 2026-11-30: an English clip forced through --language zh came back
+    as 24 characters of hallucination, while --language en produced 252 correct
+    ones. The old default was zh, so every non-Chinese link was silently ruined.
+    """
+    v = str(value or "").strip().lower()
+    if v in ("", "auto", "detect", "none"):
+        return None
+    return v
+
+
 def build_prompt(a):
     """initial_prompt text and a JSON-safe description of what went into it."""
-    base = None if a.no_prompt else DEFAULT_PROMPT
+    # auto (language is None): no Chinese prompt. The prompt is a strong hint to
+    # the language token, and with it the English clip above was decoded as
+    # Chinese even when language detection was allowed.
+    base = None if (getattr(a, "no_prompt", False)
+                    or not getattr(a, "language", None)) else DEFAULT_PROMPT
     if not a.vocab:
         return base, {"file": None, "terms": 0}
     try:
@@ -371,7 +388,9 @@ def main():
     ap.add_argument("--tag", default="")
     ap.add_argument("--device", choices=["cuda", "cpu"], default="cuda")
     ap.add_argument("--compute", default=None, help="default: float16 on cuda, int8 on cpu")
-    ap.add_argument("--language", default="zh")
+    ap.add_argument("--language", default="auto",
+                    help="zh / en / ... ; auto = detect (default). A wrong code "
+                         "is worse than no code: it turns other languages into hallucinations")
     ap.add_argument("--beam-size", type=int, default=None,
                     help="default: 5 on cuda, 1 on cpu (beam search costs 30-40%% on CPU)")
     ap.add_argument("--min-silence", type=int, default=300)
@@ -399,6 +418,8 @@ def main():
         sys.exit(2)
 
     requested_beam = a.beam_size
+    language_requested = a.language
+    a.language = resolve_language(a.language)
     beam_size, beam_source = resolve_beam_size(requested_beam, a.device)
     a.beam_size = beam_size
     prompt, vocab_info = build_prompt(a)
@@ -449,8 +470,20 @@ def main():
     for s in segs:
         items.append({"s": round(float(s.start), 2), "e": round(float(s.end), 2),
                       "t": s.text})
+    # info.language is what the model actually locked onto. When the caller asked
+    # for auto this is the only honest value for the JSON, and text_norm needs it
+    # to decide whether 繁→简 / punctuation applies at all.
+    language = getattr(info, "language", None) or language_requested
+    if str(language).strip().lower() in ("", "auto"):
+        language = "unknown"
     raw_text = "".join(x["t"] for x in items)
-    norm = tn.normalize_items(items, a.language,
+    # A segment that overruns the file end is Whisper padding, not speech.
+    items, dropped = tn.trim_overrun(items, duration)
+    if dropped:
+        print("丢弃越界尾句 %d 段：%s"
+              % (len(dropped), " / ".join(d["t"] for d in dropped)[:80]),
+              file=sys.stderr)
+    norm = tn.normalize_items(items, language,
                               simplified=not a.no_simplified, punct=a.punct)
     text = "".join(x["t"] for x in items)
     minutes = duration / 60.0 if duration else 0
@@ -468,7 +501,8 @@ def main():
         "engine": "faster-whisper", "model": os.path.basename(a.model.rstrip("/\\")),
         "device": device, "compute": compute, "wav": os.path.basename(wav_path),
         "input": input_block,
-        "duration": round(duration, 2), "language": a.language,
+        "duration": round(duration, 2), "language": language,
+        "language_requested": language_requested,
         "params": {"beam_size": a.beam_size, "beam_size_source": beam_source,
                    "vad_filter": not a.no_vad,
                    "min_silence_duration_ms": a.min_silence,

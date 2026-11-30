@@ -8,12 +8,12 @@
 
 | 参数 | 值 | 为什么 |
 |---|---|---|
-| `language` | `zh` | 避免自动识别摇摆 |
+| `language` | `auto`（默认）/ `zh` / `en` / … | `auto` = 不传 language、不注入中文 prompt，由模型检测。**填错语言比不填更糟**：实测同一条英文素材，`zh` 出 24 字幻觉（状态却 `completed`），`en` 出 252 字正确文本。只有确知素材是中文、且想压掉检测摇摆时才显式写 `zh` |
 | `beam_size` | `5`（GPU）/ `1`（CPU，v1.6 默认档） | 质量与速度的平衡点；纯 CPU 上 beam 5 多花 30–40% 时间换不到可感知收益，所以 `transcribe.py` 在 `--device cpu` 且未显式给值时用 1，JSON `params.beam_size_source` 写明来源 |
 | `vad_filter` | `True` | 跳过长静音省时间；**但挡不住开头幻觉** |
 | `min_silence_duration_ms` | `300–400` | 太小切碎句子，太大漏话 |
 | `condition_on_previous_text` | `False` | 防止前一段的错误在后续段落循环放大 |
-| `initial_prompt` | `以下是普通话的句子，请使用简体中文，并加上标点符号。` | **必须保留**，关掉后标点密度掉到接近 0（0–0.1/百字） |
+| `initial_prompt` | `以下是普通话的句子，请使用简体中文，并加上标点符号。` | **中文素材必须保留**，关掉后标点密度掉到接近 0（0–0.1/百字）。反过来，`language=auto` 时**不注入**它：这个 prompt 本身就是强语言提示，会把英文素材拉成中文 |
 | `temperature` | `0.0 / 0.2 / 0.4` | 是**段内**按重复率 / 置信度阈值逐级降级，不是整次转写失败后重跑 |
 | `word_timestamps` | `False`（固定） | 只给段级起止时间。**`transcribe.py` 不产出 `words` 字段，因此没有开放这个开关**——打开只会更慢，还细微改动段边界，却拿不到词级数据。自己写代码调 faster-whisper 时才可以设 `True`，那时输出 `segment.words[]` |
 | `device` / `compute_type` | `cuda` / `float16` | 有卡就一定用 GPU |

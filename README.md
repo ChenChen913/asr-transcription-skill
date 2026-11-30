@@ -662,7 +662,7 @@ python scripts/to_subtitle.py "out/01.json" --force          # 覆盖已存在�
 | `--tag` | 空 | 任务标识，缺省取输出文件名 |
 | `--device` | `cuda` | `cuda` 或 `cpu` |
 | `--compute` | 自动 | `cuda` 下 `float16`，`cpu` 下 `int8` |
-| `--language` | `zh` | 识别语言 |
+| `--language` | `auto` | 识别语言；`auto` 走模型检测且不注入中文 prompt。填错语言比不填更糟（英文素材传 `zh` 会读出幻觉且仍报 completed） |
 | `--beam-size` | 自动 | v1.6：不写则 `cuda` 用 5、`cpu` 用 1（纯 CPU 默认档）；写了以写的为准 |
 | `--vocab` | 无 | v1.6：术语表文本文件，每行一个（`#` 为注释），注入 `initial_prompt`；最多 200 条 |
 | `--punct` | `auto` | v1.6：`auto` 原文无标点时规则补全 / `rule` 强制 / `off` 关闭 |
@@ -720,7 +720,7 @@ python scripts/to_subtitle.py "out/01.json" --force          # 覆盖已存在�
 
 ### 在线脚本（probe_media / media_stream / frame_grab / online_transcribe / video_digest）
 
-五个脚本共用一组「来源参数」：`--cookies PATH` / `--cookies-from-browser SPEC` / `--timeout` / `--retries` / `--prefer-height` / `--max-height` / `--defn` / `--ffmpeg`。Cookie 只传路径，**不打印、不写进产物**。
+五个脚本共用一组「来源参数」：`--cookies PATH` / `--cookies-from-browser SPEC` / `--timeout` / `--retries` / `--prefer-height` / `--max-height` / `--defn` / `--proxy URL` / `--no-proxy` / `--ffmpeg`。Cookie 只传路径，**不打印、不写进产物**；`--proxy` 不写时自动取 `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY`（ffmpeg 自己不读这些变量，所以要显式透传）。
 
 **probe_media.py**
 

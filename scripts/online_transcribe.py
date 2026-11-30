@@ -61,7 +61,8 @@ def build_parser():
     # transcription parameters, deliberately identical to transcribe.py
     p.add_argument("--device", choices=["cuda", "cpu"], default="cuda")
     p.add_argument("--compute", default=None, help="默认 cuda=float16 / cpu=int8")
-    p.add_argument("--language", default="zh")
+    p.add_argument("--language", default="auto",
+                   help="zh / en / ... ; auto = 自动检测（默认）。填错语言比不填更糟")
     p.add_argument("--beam-size", type=int, default=None,
                    help="默认 cuda=5 / cpu=1（CPU 上 beam search 多花 30-40%% 时间）")
     p.add_argument("--min-silence", type=int, default=300)
@@ -86,6 +87,10 @@ def build_parser():
     p.add_argument("--prefer-height", type=int, default=None)
     p.add_argument("--max-height", type=int, default=None)
     p.add_argument("--defn", default=None, help="央视频清晰度：hd / shd / fhd")
+    p.add_argument("--proxy", default=None,
+                   help="ffmpeg 用的 HTTP 代理；默认取 HTTPS_PROXY/HTTP_PROXY/ALL_PROXY")
+    p.add_argument("--no-proxy", action="store_true",
+                   help="即使环境变量里有代理也不传给 ffmpeg")
     p.add_argument("--workers", type=int, default=None, help="分片下载并发，默认 4")
     p.add_argument("--ffmpeg", default=None, help="ffmpeg 路径")
     p.add_argument("--qc", action="store_true", help="转写后跑 qc_check 并把结果写进 JSON")
@@ -100,13 +105,14 @@ def source_opts(args):
         "timeout": args.timeout, "retries": args.retries,
         "prefer_height": args.prefer_height, "max_height": args.max_height,
         "defn": args.defn, "ffmpeg": args.ffmpeg,
+        "proxy": "" if args.no_proxy else args.proxy,
     })
 
 
 def asr_args(args, prompt):
     """The exact attribute names transcribe.transcribe() reads."""
     return argparse.Namespace(
-        language=args.language, beam_size=args.beam_size,
+        language=tr.resolve_language(args.language), beam_size=args.beam_size,
         no_vad=args.no_vad, min_silence=args.min_silence,
         hallucination_silence_threshold=args.hallucination_silence_threshold,
         prompt=prompt)
@@ -188,6 +194,7 @@ def run_windows(info, windows, args, opts, audio_dir, prompt):
     unreliable = []           # windows whose decoded audio does not line up
     missing_segments_total = 0
     discontinuity_crossed = False
+    detected_language = None
     for idx, (ws, we) in enumerate(windows, 1):
         wav = os.path.join(audio_dir, "w_%03d_%d_%d.wav"
                            % (idx, int(ws), int(we)))
@@ -231,13 +238,20 @@ def run_windows(info, windows, args, opts, audio_dir, prompt):
                 continue
         cost = round(time.time() - t1, 2)
         asr_s += cost
+        detected_language = getattr(_info, "language", None) or detected_language
         offset = float(fetched.get("covered_start", ws))
-        count = 0
-        for seg in segs:
-            s = round(float(seg.start) + offset, 2)
-            e = round(float(seg.end) + offset, 2)
-            items.append({"s": s, "e": e, "t": seg.text})
-            count += 1
+        chunk_items = [{"s": round(float(seg.start) + offset, 2),
+                        "e": round(float(seg.end) + offset, 2),
+                        "t": seg.text} for seg in segs]
+        # A window that cuts mid-sentence makes Whisper invent a sign-off and
+        # stamp it past the window end (QC: TAIL OVERRUN +29.6 s).
+        chunk_items, dropped = tn.trim_overrun(chunk_items, we)
+        if dropped:
+            warnings.append("[%s] 丢弃越界幻觉尾句 %d 段：%s"
+                            % (label, len(dropped),
+                               base.redact(" / ".join(d["t"] for d in dropped), 80)))
+        items.extend(chunk_items)
+        count = len(chunk_items)
         covered_start = float(fetched.get("covered_start", ws))
         covered_end = float(fetched.get("covered_end", we))
         covered = covered_end - covered_start
@@ -288,10 +302,14 @@ def run_windows(info, windows, args, opts, audio_dir, prompt):
                 pass
     # Same post-processing as transcribe.py (繁→简, rule punctuation when the
     # model gave none); applied once to the merged, absolute-timeline items.
-    norm = tn.normalize_items(items, getattr(args, "language", "zh"),
+    # The language that matters here is the one the model detected, not the
+    # value "auto" the caller passed.
+    language = detected_language or getattr(args, "language", None) or "zh"
+    norm = tn.normalize_items(items, language,
                               simplified=not getattr(args, "no_simplified", False),
                               punct=getattr(args, "punct", "auto"))
     return {"items": items, "rows": rows, "warnings": warnings, "failed": failed,
+            "language": language,
             "device": device, "compute": compute, "fallback": fallback,
             "fallback_load_s": fallback_load_s, "load_s": load_s,
             "asr_s": round(asr_s, 2), "covered_total": round(covered_total, 2),
@@ -387,7 +405,8 @@ def summarize(items, covered_total, asr_s, prompt, args, info, windows, result, 
             "requested_end": end,
             "chunk_seconds": args.chunk,
         },
-        "language": args.language,
+        "language": result.get("language") or args.language,
+        "language_requested": args.language,
         "params": {
             "beam_size": args.beam_size,
             "beam_size_source": getattr(args, "beam_size_source", "explicit"),

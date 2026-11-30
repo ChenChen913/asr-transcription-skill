@@ -662,7 +662,7 @@ There is **no config file and no API key or account**. Every parameter is a CLI 
 | `--tag` | empty | Task label; defaults to the output file name |
 | `--device` | `cuda` | `cuda` or `cpu` |
 | `--compute` | automatic | `float16` on `cuda`, `int8` on `cpu` |
-| `--language` | `zh` | Recognition language |
+| `--language` | `auto` | Recognition language; `auto` lets the model detect it and injects no Chinese prompt. A wrong code is worse than none (an English clip forced through `zh` came back as hallucination and still reported completed) |
 | `--beam-size` | automatic | v1.6: 5 on `cuda`, 1 on `cpu` (CPU default profile) unless given |
 | `--vocab` | none | v1.6: glossary text file, one term per line (`#` comments), injected into `initial_prompt`; max 200 terms |
 | `--punct` | `auto` | v1.6: `auto` rule punctuation only when the raw text has none / `rule` always / `off` |
@@ -720,7 +720,7 @@ It only ever touches four categories: this tool's temp dirs (`%TEMP%/asr_window_
 
 ### Online scripts (probe_media / media_stream / frame_grab / online_transcribe / video_digest)
 
-The five scripts share one set of "source parameters": `--cookies PATH` / `--cookies-from-browser SPEC` / `--timeout` / `--retries` / `--prefer-height` / `--max-height` / `--defn` / `--ffmpeg`. Cookies are only ever passed as a path; **they are never printed and never written into artefacts**.
+The five scripts share one set of "source parameters": `--cookies PATH` / `--cookies-from-browser SPEC` / `--timeout` / `--retries` / `--prefer-height` / `--max-height` / `--defn` / `--proxy URL` / `--no-proxy` / `--ffmpeg`. Cookies are only ever passed as a path; **they are never printed and never written into artefacts**. Without `--proxy`, `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` is used automatically — ffmpeg does not read those variables itself, so they have to be handed over explicitly.
 
 **probe_media.py**
 

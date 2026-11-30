@@ -387,6 +387,13 @@ def _decode_to_wav(source, out_wav, opts, start=0.0, duration=None,
     cmd = [ffmpeg, "-hide_banner", "-v", "error", "-y"]
     if is_url:
         cmd += ["-rw_timeout", RW_TIMEOUT_US]
+        # ffmpeg does not read HTTPS_PROXY. Measured 2026-11-30: the YouTube and
+        # X manifests answered in ~1.5 s through the proxy and timed out when
+        # ffmpeg connected directly, and the error was the useless "Output file
+        # does not contain any stream". Pass the proxy through explicitly.
+        proxy = opts.get("proxy")
+        if proxy:
+            cmd += ["-http_proxy", proxy]
         if headers:
             lines = "".join("%s: %s\r\n" % (k, v) for k, v in headers.items())
             cmd += ["-headers", lines]
@@ -527,6 +534,15 @@ def _route(info, opts, want="audio"):
     if info.get("adapter") == "local" or info.get("source_type") == base.SOURCE_LOCAL:
         return "local"
     if playlist.get("type") == "hls" and playlist.get("url"):
+        # YouTube hands out HLS variants that are video-only (format 616 and
+        # friends). Reading the playlist then yields a 6 MB video segment with
+        # no audio track, and ffmpeg says "Output file does not contain any
+        # stream". When the adapter found no audio-bearing HLS but did find an
+        # audio-only progressive URL, take that one instead.
+        extra = (info.get("extra") or {}).get("ytdlp") or {}
+        if (want == "audio" and extra.get("direct_audio")
+                and not extra.get("windowable_audio")):
+            return "http"
         return "hls"
     extra = (info.get("extra") or {}).get("ytdlp") or {}
     if want == "audio":
@@ -698,6 +714,13 @@ def _write_jpg(source, out_jpg, opts, ts_offset=0.0, width=960, duration=1.0,
     cmd = [ffmpeg, "-hide_banner", "-v", "error", "-y"]
     if is_url:
         cmd += ["-rw_timeout", RW_TIMEOUT_US]
+        # ffmpeg does not read HTTPS_PROXY. Measured 2026-11-30: the YouTube and
+        # X manifests answered in ~1.5 s through the proxy and timed out when
+        # ffmpeg connected directly, and the error was the useless "Output file
+        # does not contain any stream". Pass the proxy through explicitly.
+        proxy = opts.get("proxy")
+        if proxy:
+            cmd += ["-http_proxy", proxy]
         if headers:
             lines = "".join("%s: %s\r\n" % (k, v) for k, v in headers.items())
             cmd += ["-headers", lines]
@@ -879,6 +902,10 @@ def build_parser():
     p.add_argument("--cookies-from-browser")
     p.add_argument("--timeout", type=float, default=None)
     p.add_argument("--workers", type=int, default=None, help="分片并发数（默认 4，上限 8）")
+    p.add_argument("--proxy", default=None,
+                   help="ffmpeg 用的 HTTP 代理；默认取 HTTPS_PROXY/HTTP_PROXY/ALL_PROXY")
+    p.add_argument("--no-proxy", action="store_true",
+                   help="即使环境变量里有代理也不传给 ffmpeg（本地/内网源用）")
     p.add_argument("--keep-temp", action="store_true", help="保留临时目录（排障用）")
     return p
 
@@ -895,6 +922,10 @@ def main(argv=None):
             opts[key] = value
     if args.timeout:
         opts["timeout"] = args.timeout
+    if args.no_proxy:
+        opts["proxy"] = ""
+    elif args.proxy:
+        opts["proxy"] = args.proxy
     if args.keep_temp:
         opts["keep_temp"] = True
     opts["ffmpeg"] = tools.find_ffmpeg()

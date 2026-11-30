@@ -20,11 +20,11 @@
 |---|---|---|---|---|
 | **央视频** | ✅ 已验证 | `yangshipin_adapter`（专用，不走 yt-dlp） | `https://www.yspapp.cn/6Ifc` → 《新闻周刊》20261128，2511.12 s，1080p HLS，243 个分片；窗口取音频、抽帧与在线窗口 ASR（60–75 s，QC OK）均真跑成功 | 短链 `yspapp.cn/<code>` 与 `m.yangshipin.cn/video?vid=...` 都支持。依赖 `playvinfo` 接口与 `cKey` 签名常量，平台改版会失效；只处理免登录公开内容 |
 | **B 站** | ✅ 已验证 | `ytdlp_adapter` | `https://www.bilibili.com/video/BV1Xf1xzoEiG`，109.9 s，15 个格式，无字幕轨（画面有硬字幕），免 Cookie；在线窗口取音频 + ASR（5–25 s，QC OK）与抽帧（10 s，960×540）均真跑 | 高码率 / CC 字幕常要求登录 → `--cookies-from-browser edge`；直链 m4s 支持 HTTP Range 只取窗口 |
-| **微博** | ✅ 已验证 | `ytdlp_adapter` | `https://weibo.com/7827771738/N4xlMvjhI`，918 s，4 个格式，无字幕，免 Cookie | 单条微博视频；长文/多视频页需要挑目标条目 |
+| **微博** | ✅ 已验证 | `ytdlp_adapter`（短链由 `registry.expand_shortlink` 先展开） | `https://weibo.com/7827771738/N4xlMvjhI`，918 s，4 个格式，无字幕，免 Cookie；短链 `http://t.cn/AXTFSfE2` → `weibo.com/tv/show/1034:5370664362901526`（20 s）跟随后直接可读，15 s 英文窗口 ASR 0.64 s / 252 字 | 单条微博视频；长文/多视频页需要挑目标条目。`t.cn`、`passport.weibo.com/visitor/...?url=` 两种包装都能解开 |
 | **央视网** | ✅ 已验证 | `cctv_adapter`（yt-dlp CCTV extractor 优先，`vdn` native 备用） | `https://tv.cctv.com/2026/11/29/VIDE1cPHSJNS645j4aqWoYnP261129.shtml`，5572.8 s，仅 1 条 460p HLS，无字幕 | **与央视频是两个平台**，别把 ysp 的专用解析套到 tv.cctv.com；清晰度普遍偏低 |
 | **抖音** | ⚠️ 需 Cookie | `ytdlp_adapter` | yt-dlp 报 `Fresh cookies (not necessarily logged in) are needed`；页面本身可访问 | 先用浏览器登录一次再 `--cookies-from-browser`；没有 Cookie 时按"需登录"处理，不要猜 |
 | **快手** | ❌ 不支持 | 无 | yt-dlp 内置 1751 个 extractor 中没有 kuaishou/kwai；首页只返回 63 B 反爬壳 | 录屏或手动下载后按本地文件处理；`probe_media` 会给中文手动导入提示 |
-| **微信视频号** | ❌ 不支持 | 无 | 无 yt-dlp extractor，页面不暴露公开播放地址 | 电脑端/手机端录屏，或保存后按本地文件处理。**不做浏览器注入/抓包** |
+| **微信视频号** | ❌ 不支持 | 无 | 无 yt-dlp extractor；`weixin.qq.com/sph/<id>` → `channels.weixin.qq.com/finder-preview` 只返回预览壳，视频流经 `WeixinJSBridge` 在微信内部下发 | 两条可行路：① 微信里保存视频 → 本地文件模式；② 用 `wx_channels_download`（本地代理 + 给微信 PC 端注入下载按钮 + WASM 解密，需管理员权限）导出 mp4 再转录。**本项目不做代理注入/抓包**：那要求微信客户端常驻与根证书安装，超出零依赖 Python 工具的边界 |
 
 ## P1 平台
 
@@ -51,7 +51,8 @@
 | 2026-11-30 | 央视网 | `tv.cctv.com/.../VIDE1cPHSJNS645j4aqWoYnP261129.shtml` | 否 | 元数据（5572.8 s、仅 1 条 460p HLS）；确认无字幕 | 取音频 / 抽帧 / ASR 未真跑；清晰度低 |
 | 2026-11-30 | 抖音 | 测试条目 URL 未归档 | 是 | 未取得元数据：yt-dlp 明确报 `Fresh cookies ... are needed` | 需登录后用 `--cookies-from-browser` 重测；不猜结果 |
 | 2026-11-30 | 快手 | 首页 + 单条（未归档） | - | 不支持：yt-dlp 无 kuaishou extractor；首页只返回 63 B 反爬壳 | 录屏 / 手动下载后按本地文件处理 |
-| 2026-11-30 | 微信视频号 | 页面（未归档） | - | 不支持：无公开播放地址 | 录屏 / 保存后本地导入；不做注入抓包 |
+| 2026-11-30 | 微博（短链） | `t.cn/AXTFSfE2` → `weibo.com/tv/show/1034:5370664362901526` | 否 | 短链展开后元数据（20 s）+ 15 s 窗口取音频 + ASR（0.64 s / 252 字，英文） | 证明 `expand_shortlink` 有效；长片未测 |
+| 2026-11-30 | 微信视频号 | `weixin.qq.com/sph/AxTOHJFa29`（未归档完整 id） | - | 确认：跳转 `channels.weixin.qq.com/finder-preview`，yt-dlp 报 `Unsupported URL`，页面无直链 | 只能手动保存或用 `wx_channels_download`；不做注入 |
 | 2026-11-30 | YouTube | `youtube.com/watch?v=dQw4w9WgXcQ` | 否（本机走代理） | 元数据（213 s、49 个格式）、多语言字幕轨 | 取音频 / 抽帧 / ASR 未真跑；部分视频 bot check 要 Cookie |
 | 2026-11-30 | 腾讯视频 | `v.qq.com`（单条未归档） | 否 | 8 条 720p mp4 直链（只能算“能播”） | 标题是占位符、duration 为 null → 只能 `partial`，元数据不可用 |
 | 2026-11-30 | 小红书 | 单条（未归档） | 未定 | yt-dlp 报 `No video formats found!` | 疑需登录 + xsec_token；不伪造成功 |

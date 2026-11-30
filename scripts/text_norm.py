@@ -124,6 +124,9 @@ CONNECTIVES = (
 _CONNECT_RE = re.compile("(" + "|".join(re.escape(c) for c in
                                         sorted(CONNECTIVES, key=len, reverse=True)) + ")")
 MIN_CLAUSE_BEFORE_COMMA = 4
+# A segment shorter than this is left open: "网络监控系统" glued to the next
+# segment reads better than a full stop after four characters.
+MIN_SEGMENT_CHARS_FOR_TERMINAL = 6
 
 
 def punct_per_100(text):
@@ -141,6 +144,9 @@ def note(report):
     parts = []
     if report.get("simplified_chars"):
         parts.append("繁→简 归一 %d 字" % report["simplified_chars"])
+    if report.get("punct") == "segment":
+        parts.append("段末补句号 %d 处（模型已有标点，只补齐无句末的段，便于按句摘要）"
+                     % (report.get("seg_terminals") or 0))
     if report.get("punct") == "rule":
         if (report.get("raw_punct_per_100") or 0.0) < 1.0:
             parts.append("规则补全标点（模型输出无标点；仅句末与常见连词前的逗号，非模型判断）")
@@ -219,6 +225,25 @@ def punctuate(text):
     return t, added
 
 
+def close_segment(text):
+    """(text, added): put a terminal mark at the end of one ASR segment.
+
+    Deliberately narrower than punctuate(): no commas, no rewriting, only a
+    closing mark when the segment is long enough to stand as a sentence. This
+    is what keeps a video whose model output has *some* punctuation from
+    collapsing into a single 200-second "sentence": the extractive summary
+    splits on 。！？, and unpunctuated segments used to glue together.
+    """
+    t = (text or "").strip()
+    if len(t) < MIN_SEGMENT_CHARS_FOR_TERMINAL:
+        return t, 0
+    if t[-1] in TERMINAL:
+        return t, 0
+    if t[-1] in "，,、；;：:":
+        t = t[:-1]
+    return t + terminal_for(t), 1
+
+
 def normalize_items(items, language="zh", simplified=True, punct="auto"):
     """Normalise the ``t`` of every item in place. Returns a report dict.
 
@@ -244,4 +269,73 @@ def normalize_items(items, language="zh", simplified=True, punct="auto"):
             report["commas_added"] += n
         report["punct"] = "rule"
         report["applied"] = True
+    elif punct == "auto":
+        # The transcript has punctuation overall, but individual segments may
+        # still be long run-ons. Close those segments so the summary keeps
+        # sentence granularity; commas are not added here.
+        added = 0
+        for x in items:
+            x["t"], n = close_segment(x.get("t", ""))
+            added += n
+        if added:
+            report["punct"] = "segment"
+            report["seg_terminals"] = added
+            report["applied"] = True
     return report
+
+
+# Whisper's favourite sign-offs. Measured 2026-11-30: a 60 s window that ended
+# mid-sentence came back with "谢谢大家" stamped past the window end, and the QC
+# reported TAIL OVERRUN +29.64 s. These lines are only dropped when they also
+# overrun the stated end, so a video that really ends with 谢谢大家 keeps it.
+TAIL_HALLUCINATIONS = (
+    "谢谢大家", "谢谢观看", "感谢观看", "感谢大家收看", "谢谢收看",
+    "請不吝點贊訂閱轉發打賞支持明鏡與點點欄目",
+    "请不吝点赞订阅转发打赏支持明镜与点点栏目",
+    "请不吝点赞订阅转发打赏支持明镜", "字幕志愿者", "字幕由志愿者提供",
+    "请使用简体中文字幕", "提供中文字幕",
+    "thankyouforwatching", "subtitleby",
+)
+
+
+def _bare(text):
+    # 繁→简 first: the model mixes 請/點贊 into an otherwise simplified line,
+    # and a sign-off must be recognised in either script.
+    text, _ = to_simplified(text or "")
+    return re.sub(r"[\s\W_]+", "", text).lower()
+
+
+def is_tail_hallucination(text):
+    bare = _bare(text)
+    if not bare:
+        return False
+    for phrase in TAIL_HALLUCINATIONS:
+        p = _bare(phrase)
+        if p and (bare == p or (len(bare) <= len(p) + 6 and p in bare)):
+            return True
+    return False
+
+
+def trim_overrun(items, end, tolerance=0.5):
+    """Clamp or drop segments that run past ``end``. Returns (items, dropped).
+
+    Dropping needs both conditions: the segment overruns the end *and* its text
+    is a known sign-off. Either alone is normal material.
+    """
+    if not end:
+        return items, []
+    out, dropped = [], []
+    for item in items:
+        seg_end = float(item.get("e") or 0.0)
+        if seg_end <= float(end) + tolerance:
+            out.append(item)
+            continue
+        if is_tail_hallucination(item.get("t")):
+            dropped.append(item)
+            continue
+        item = dict(item)
+        item["e"] = round(float(end), 2)
+        if float(item.get("s") or 0.0) > item["e"]:
+            item["s"] = item["e"]
+        out.append(item)
+    return out, dropped

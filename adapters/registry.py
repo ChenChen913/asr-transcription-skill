@@ -12,7 +12,9 @@ Rules that matter:
     exception, so batch runs survive one bad link.
 """
 import importlib
+import os
 import time
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import base, net
 
@@ -37,9 +39,9 @@ PLATFORMS = (
     {"id": "kuaishou", "label": "快手", "group": "P0", "adapter": "none",
      "note": "yt-dlp 无快手 extractor：手动下载后按本地文件处理"},
     {"id": "weibo", "label": "微博", "group": "P0", "adapter": "ytdlp",
-     "note": "yt-dlp Weibo extractor"},
+     "note": "t.cn 短链先跟随重定向，再走 yt-dlp Weibo extractor"},
     {"id": "channels", "label": "微信视频号", "group": "P0", "adapter": "none",
-     "note": "无公开解析路径，需手动导入或浏览器辅助"},
+     "note": "无公开直链（WeixinJSBridge 内部下发）：手动保存，或用 wx_channels_download 注入导出"},
     {"id": "cctv", "label": "央视网", "group": "P0", "adapter": "cctv",
      "note": "tv.cctv.com 页面 -> vdn 接口 / yt-dlp CCTV"},
     {"id": "yangshipin", "label": "央视频", "group": "P0", "adapter": "yangshipin",
@@ -65,7 +67,10 @@ PLATFORMS = (
 # technically true but useless; the note tells the user what to do instead.
 KNOWN_MANUAL = (
     ("channels.weixin.qq.com", "微信视频号",
-     "视频号没有公开网页播放地址：录屏或用手机保存后按本地文件处理"),
+     "视频号没有公开直链：视频流只在微信内部经 WeixinJSBridge 下发，网页端只给预览壳。"
+     "两条可行路：① 微信里手动保存视频，再用本地文件模式转录；"
+     "② 用 wx_channels_download 这类工具（本地代理 + 给微信 PC 端注入下载按钮，需管理员权限）"
+     "导出 mp4 后再转录"),
     ("kuaishou.com", "快手",
      "yt-dlp 没有快手 extractor：手动下载后按本地文件处理"),
     ("chenzhongtech.com", "快手",
@@ -85,6 +90,61 @@ def manual_hint(url):
     return None, None
 
 
+# Short-link hosts that hide the real page behind one or two 302s. Measured
+# 2026-11-30: t.cn/AXTFSfE2 only becomes weibo.com/tv/show/... after the hop,
+# and that target plays fine through the existing yt-dlp adapter - the hop was
+# the entire problem. Following it is cheaper than writing a per-site adapter.
+SHORTLINK_HOSTS = ("t.cn", "v.douyin.com", "b23.tv", "xhslink.com", "url.cn",
+                   "v.kuaishou.com", "weibo.cn")
+
+
+def _unwrap_visitor(url):
+    """weibo wraps the real target in passport.weibo.com/visitor/...?url=<enc>."""
+    parts = urlsplit(url)
+    if parts.hostname and parts.hostname.endswith("passport.weibo.com"):
+        inner = (parse_qs(parts.query).get("url") or [None])[0]
+        if inner:
+            return unquote(inner)
+    return url
+
+
+def expand_shortlink(url, opts=None):
+    """Follow a known short-link host. Returns (original, final, hops)."""
+    if not net.looks_like_url(url):
+        return url, url, []
+    host = net.host_of(url)
+    if not any(host == h or host.endswith("." + h) for h in SHORTLINK_HOSTS):
+        return url, url, []
+    hops, current = [url], url
+    for _ in range(5):
+        try:
+            resp = net.request(current, timeout=(opts or {}).get("timeout"),
+                               retries=0)
+        except Exception:            # noqa: BLE001 - a failed hop is not fatal
+            break
+        nxt = _unwrap_visitor((resp or {}).get("url") or current)
+        if not nxt or nxt == current:
+            break
+        hops.append(nxt)
+        current = nxt
+    return url, current, hops
+
+
+def proxy_from_env():
+    """The proxy ffmpeg should use, taken from the usual environment variables.
+
+    Python's urllib reads these on its own, ffmpeg does not. Keeping the lookup
+    here means every caller that spawns ffmpeg gets the same answer without
+    repeating the variable names.
+    """
+    for key in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy",
+                "ALL_PROXY", "all_proxy"):
+        value = os.environ.get(key)
+        if value:
+            return value
+    return None
+
+
 def default_opts():
     """Probe options. A dict (not an object) because adapters are plain modules."""
     return {
@@ -98,6 +158,7 @@ def default_opts():
         "no_network": False,
         "ffmpeg": None,
         "ffprobe": None,
+        "proxy": proxy_from_env(),
     }
 
 
@@ -171,14 +232,26 @@ def resolve(target, opts=None):
     if not isinstance(target, str) or not target.strip():
         raise UnknownTarget("empty target")
     target = target.strip()
+    short_origin, target, hops = expand_shortlink(target, opts)
+
+    def stamp(info):
+        """Record where a short link ended up, so the JSON explains the URL swap."""
+        if short_origin != target:
+            info["resolved_from"] = short_origin
+            info["redirects"] = hops
+            info["url"] = target
+            info["warnings"] = list(info.get("warnings") or []) + [
+                "已跟随短链：%s → %s" % (short_origin, target)]
+        return info
+
     cands = candidates(target, opts)
     if not cands:
         label, note = manual_hint(target)
         if note:
-            return base.media_info(
+            return stamp(base.media_info(
                 platform=label, platform_label=label, adapter="none",
                 source_type=detect_kind(target), url=target,
-                status=base.STATUS_UNSUPPORTED, error=note)
+                status=base.STATUS_UNSUPPORTED, error=note))
         hint = ""
         host = net.host_of(target) if net.looks_like_url(target) else ""
         if host:
@@ -189,17 +262,17 @@ def resolve(target, opts=None):
             import os
             if os.path.isdir(target.strip().strip('"')):
                 hint = "这是目录：请用 batch_transcribe.py --input 批处理"
-        return base.media_info(
+        return stamp(base.media_info(
             platform="unknown", platform_label="未识别",
             adapter="none", source_type=detect_kind(target),
             url=target if detect_kind(target) == "url" else None,
-            status=base.STATUS_UNSUPPORTED, error=hint)
+            status=base.STATUS_UNSUPPORTED, error=hint))
     last = None
     for _platform_id, mod in cands:
         info = probe(mod, target, opts)
         if info["status"] in (base.STATUS_OK, base.STATUS_PARTIAL,
                               base.STATUS_NEEDS_COOKIE):
-            return info
+            return stamp(info)
         last = info
     if last is not None and last["status"] in (base.STATUS_UNSUPPORTED,
                                                 base.STATUS_ERROR):
@@ -215,7 +288,7 @@ def resolve(target, opts=None):
             last["error"] = note
             last["platform_label"] = label
             last["login_required"] = False
-    return last
+    return stamp(last) if last is not None else last
 
 
 def resolve_all(targets, opts=None):

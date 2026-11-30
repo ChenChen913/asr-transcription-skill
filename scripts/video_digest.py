@@ -754,7 +754,7 @@ def run_asr(info, args, opts, out_dir, start, end, duration):
         model=args.model, device=args.device,
         compute=args.compute or ("float16" if args.device == "cuda" else "int8"),
         cpu_threads=args.cpu_threads, no_fallback=args.no_fallback,
-        language=args.language, beam_size=beam_size, no_vad=args.no_vad,
+        language=tr.resolve_language(args.language), beam_size=beam_size, no_vad=args.no_vad,
         min_silence=args.min_silence,
         hallucination_silence_threshold=args.hallucination_silence_threshold,
         no_prompt=args.no_prompt, chunk=chunk, keep_audio=False,
@@ -829,6 +829,7 @@ def grab_frames(info, args, opts, out_dir, start, end, ffmpeg):
         reuse=args.reuse, scene_threshold=fg.SCENE_THRESHOLD,
         scene_step=fg.SCENE_STEP, start=start, end=end)
     try:
+        requested = None
         if args.at:
             times = [round(t, 3) for t in fg.parse_times(args.at)]
             times = [t for t in times if start <= t < end]
@@ -842,6 +843,7 @@ def grab_frames(info, args, opts, out_dir, start, end, ffmpeg):
         else:
             times = fg.plan_count(start, end, args.frames or DEFAULT_FRAMES)
             mode = "count"
+        requested = len(times) if times is not None else None
         if times is None:
             rows, dups, errs = fg.grab_scene(info, frame_dir, opts, fg_args, ffmpeg)
         else:
@@ -873,6 +875,7 @@ def grab_frames(info, args, opts, out_dir, start, end, ffmpeg):
     frames_block.update({
         "available": bool(rows), "dir": frame_dir, "index": index_path,
         "count": len(rows), "mode": mode, "rows": shown,
+        "requested": requested, "dropped": len(dups),
         "duplicates": dups, "errors": list(errs),
     })
     return frames_block
@@ -1134,7 +1137,8 @@ def build_parser():
     p.add_argument("--model", default=None, help="CTranslate2 模型目录（ASR 时必需）")
     p.add_argument("--device", choices=["cuda", "cpu"], default="cuda")
     p.add_argument("--compute", default=None, help="默认 cuda=float16 / cpu=int8")
-    p.add_argument("--language", default="zh")
+    p.add_argument("--language", default="auto",
+                   help="zh / en / ... ; auto = 自动检测（默认）。填错语言会把别的语言读成幻觉")
     p.add_argument("--beam-size", type=int, default=None,
                    help="默认 cuda=5 / cpu=1")
     p.add_argument("--min-silence", type=int, default=300)
@@ -1173,6 +1177,10 @@ def build_parser():
     p.add_argument("--max-height", type=int, default=None)
     p.add_argument("--defn", default=None, help="央视频清晰度：hd / shd / fhd")
     p.add_argument("--workers", type=int, default=None)
+    p.add_argument("--proxy", default=None,
+                   help="ffmpeg 用的 HTTP 代理；默认取 HTTPS_PROXY/HTTP_PROXY/ALL_PROXY")
+    p.add_argument("--no-proxy", action="store_true",
+                   help="即使环境变量里有代理也不传给 ffmpeg")
     p.add_argument("--ffmpeg", default=None)
     p.add_argument("--json", action="store_true", help="把 digest JSON 打印到 stdout")
     return p
@@ -1185,6 +1193,7 @@ def source_opts(args):
         "timeout": args.timeout, "retries": args.retries,
         "prefer_height": args.prefer_height, "max_height": args.max_height,
         "defn": args.defn, "ffmpeg": args.ffmpeg,
+        "proxy": "" if getattr(args, "no_proxy", False) else getattr(args, "proxy", None),
     })
 
 
@@ -1355,9 +1364,12 @@ def main(argv=None):
         print(json.dumps(data, ensure_ascii=False, indent=2))
     else:
         us = data["text_source"]
-        print("完成：%s | 文字来源 %s（%s）| %d 段 | 抽帧 %d 张"
+        print("完成：%s | 文字来源 %s（%s）| %d 段 | 抽帧 %d 张%s"
               % (data["tag"], us.get("kind"), us.get("confidence"),
-                 len(data.get("segments") or []), frames_block.get("count", 0)))
+                 len(data.get("segments") or []), frames_block.get("count", 0),
+                 ("（请求 %s，去重 %d）" % (frames_block.get("requested"),
+                                        frames_block.get("dropped") or 0)
+                  if frames_block.get("requested") is not None else "")))
         if data["task_status"] != "completed":
             print("任务状态：%s（%s）"
                   % (data["task_status"], "；".join(data["task_reasons"])))

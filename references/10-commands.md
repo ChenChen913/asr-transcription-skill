@@ -72,8 +72,13 @@ python scripts/transcribe.py --wav "<视频.mp4>" --model "<模型目录>" --out
 python scripts/transcribe.py --wav "<编号>.wav" --model "<模型目录>" --out "out/<编号>.json" --vocab terms.txt --punct rule
 python scripts/qc_check.py "out/<配置>_<编号>.json"          # 人读
 python scripts/qc_check.py "out/<配置>_<编号>.json" --json   # 机读，可接 CI
-# 十六套离线测试（零网络 / 零模型 / 零 GPU）
-for t in smoke transcribe_unit subs_unit batch_unit batch_status_unit ocr_unit merge_unit adapters_unit stream_unit frames_unit digest_unit online_unit status_unit subtitle_unit skillmeta_unit v16_unit; do
+
+# 在线链接：短链自动跟随；墙外平台把代理透传给 ffmpeg（不写则读 HTTPS_PROXY）
+python scripts/media_stream.py --audio out.wav --start 10 --end 40 "<链接>" --proxy http://127.0.0.1:10811
+python scripts/online_transcribe.py "<链接>" --model "<模型目录>" --out out.json --proxy http://127.0.0.1:10811
+python scripts/video_digest.py "http://t.cn/xxxx" --out-dir digest --model "<模型目录>"   # t.cn 自动展开
+# 十七套离线测试（零网络 / 零模型 / 零 GPU）
+for t in smoke transcribe_unit subs_unit batch_unit batch_status_unit ocr_unit merge_unit adapters_unit stream_unit frames_unit digest_unit online_unit status_unit subtitle_unit skillmeta_unit v16_unit fixes_unit; do
   python "tests/run_$t.py"
 done
 python tests/run_media_unit.py   # 需要本机 ffmpeg/ffprobe；没有则打印 SKIPPED
