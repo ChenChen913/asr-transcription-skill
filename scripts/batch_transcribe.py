@@ -48,6 +48,11 @@ import time
 import wave
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+
+import task_status as tasks  # noqa: E402
+
 TRANSCRIBE = os.path.join(HERE, "transcribe.py")
 SUMMARY_DIR = "_batch"
 SUMMARY_NAME = "summary.json"
@@ -476,9 +481,30 @@ def fmt_line(idx, total, rec):
                                           rec["exit_code"], reason[:110])
 
 
+def judge_task(counts, finished):
+    """A batch interrupted halfway is partial even if every finished file is ok."""
+    total = int(counts.get("total") or 0)
+    bad = int(counts.get("failed") or 0) + int(counts.get("timeout") or 0)
+    if not total:
+        status, reasons = "failed", ["no input matched"]
+    elif bad == 0:
+        status, reasons = "completed", []
+    elif bad >= total:
+        status, reasons = "failed", ["every input failed or timed out (%d)" % bad]
+    else:
+        status, reasons = ("partial",
+                           ["%d of %d input(s) failed or timed out" % (bad, total)])
+    if not finished:
+        status, reasons = tasks.combine(
+            status, reasons, "partial", ["batch did not finish (interrupted)"])
+    return tasks.normalize(status, reasons)
+
+
 def payload(records, meta, finished, elapsed):
+    counts = counts_of(records)
     return {
         "schema": 1, "finished": finished,
+        **judge_task(counts, finished),
         "started_at": meta["started_at"],
         "finished_at": meta["finished_at"] if finished else None,
         "elapsed_s": round(elapsed, 1),
@@ -486,7 +512,7 @@ def payload(records, meta, finished, elapsed):
         "compute": meta["compute"], "language": meta["language"],
         "pattern": meta["pattern"], "recursive": meta["recursive"],
         "out_dir": meta["out_dir"],
-        "counts": counts_of(records),
+        "counts": counts,
         "results": [{"src": r["src"], "key": r["key"],
                      "out_json": os.path.relpath(r["out_json"], meta["out_dir"]),
                      "status": r["status"], "exit_code": r["exit_code"],

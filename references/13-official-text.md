@@ -47,4 +47,6 @@
 
 `digest.json` 的 `text_source` 块记录：`kind`（`asr` / `platform-subtitle` / `platform-auto` / `local-subtitle` / `user-file`）、数字指标、`confidence`、`reliable_full_text`、`warnings`。`summary` 分开写语音摘要 / 官方稿摘要 / 综合摘要（仅文字），并明确 `visual.available=false`——没有视觉模型就不假装理解画面。
 
+`summary` 的每个块都带来源与可追溯的选句：`source`（`asr` / `official` 等，MD 里显示为「来源: ASR 语音转写 / 官方文字稿」）、`picked[]`（选中的句子，带原始 `s/e` 时间——只有段级文字与正文逐字可拼接时才给时间，否则为 `null`，不猜）、`coverage`（选句数 / 去重句数 / 时间跨度 / 截断数）。选句前先去掉重复与近重复句（归一化相同或相似度 ≥0.90），有时间轴时按时间分桶，避免长视频只取开头；超预算的单句截断并标 `…`。`combined.sources` 记录综合摘要用到的块；若综合摘要与语音摘要（或官方稿摘要）正文完全相同，则标 `duplicate_of`，MD 里只注明「与语音摘要同源且选句相同，不重复列出」，不再渲染一遍。逐句来源标签为 `asr` / `official`（映射见 `video_digest.SOURCE_LABELS`）。
+
 **审核口径**：官方字幕轨也只是一份证据，不是"标准答案"；要报准确率仍需人工稿或官方登记的文本。详见 `references/08-methodology.md`。

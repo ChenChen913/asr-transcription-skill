@@ -31,6 +31,7 @@ import unicodedata
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from extract_subs import punct_per_100, write_pair   # noqa: F401  (schema parity)
+import task_status as tasks
 
 from difflib import SequenceMatcher
 
@@ -298,6 +299,16 @@ def mmss(t):
     return "%d:%02d" % (int(t // 60), int(round(t % 60)))
 
 
+def judge_task(counts):
+    """This artifact is a comparison report: disagreements need a human."""
+    differ = int(counts.get("differ") or 0)
+    if differ:
+        return tasks.normalize(
+            "needs_review",
+            ["%d aligned segment(s) disagree; a human must adjudicate them" % differ])
+    return tasks.normalize("completed")
+
+
 def build_md(meta, pairs, orphans, verdict):
     out = ["# 听看对照：%s\n\n" % meta["title"],
            "- 听（%s，%s）：%d 段 / %d 字\n"
@@ -468,6 +479,7 @@ def main():
             "pairs": pairs,
             "seen_only": [{"s": round(c["s"], 2), "e": round(c["e"], 2), "t": c["t"]}
                           for c in orphans]}
+    data.update(judge_task(counts))
     write_pair(json_path, data, md_path, build_md(meta, pairs, orphans, verdict))
 
     print("heard   : %s  %d segs / %d chars" % (heard["tag"], len(heard["segs"]), heard_chars))

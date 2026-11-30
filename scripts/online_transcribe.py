@@ -34,6 +34,7 @@ for path in (ROOT, HERE):
 
 import media_stream as ms          # noqa: E402
 import qc_check as qc              # noqa: E402
+import task_status as tasks        # noqa: E402
 import transcribe as tr            # noqa: E402
 from adapters import base, registry, tools  # noqa: E402
 
@@ -173,6 +174,12 @@ def run_windows(info, windows, args, opts, audio_dir, prompt):
     covered_total = 0.0
     spans = []
     failed = []
+    audio_spans = []          # absolute [start, end) with real decoded audio
+    missing_all = []          # absolute [start, end) padded with silence
+    incomplete_windows = []   # windows that lost at least one fragment
+    unreliable = []           # windows whose decoded audio does not line up
+    missing_segments_total = 0
+    discontinuity_crossed = False
     for idx, (ws, we) in enumerate(windows, 1):
         wav = os.path.join(audio_dir, "w_%03d_%d_%d.wav"
                            % (idx, int(ws), int(we)))
@@ -226,8 +233,25 @@ def run_windows(info, windows, args, opts, audio_dir, prompt):
         covered_start = float(fetched.get("covered_start", ws))
         covered_end = float(fetched.get("covered_end", we))
         covered = covered_end - covered_start
-        covered_total += covered
+        audio_seconds = float(fetched.get("audio_seconds") or covered)
+        missing_intervals = fetched.get("missing_intervals") or []
+        audio_intervals = fetched.get("audio_intervals") or [[0.0, we - ws]]
+        tl = fetched.get("timeline") if isinstance(fetched.get("timeline"), dict) else {}
+        covered_total += audio_seconds
         spans.append((covered_start, covered_end))
+        for a, b in audio_intervals:
+            if float(b) > float(a):
+                audio_spans.append((round(ws + float(a), 3), round(ws + float(b), 3)))
+        for a, b in missing_intervals:
+            missing_all.append((round(ws + float(a), 3), round(ws + float(b), 3)))
+        missing_segments_total += int(fetched.get("missing_segments") or 0)
+        if fetched.get("incomplete"):
+            incomplete_windows.append([ws, we])
+        if tl.get("reliable") is False:
+            unreliable.append({"start": ws, "end": we,
+                               "issues": tl.get("issues") or []})
+        if tl.get("discontinuity_crossed"):
+            discontinuity_crossed = True
         rows.append({"start": ws, "end": we,
                      "method": fetched.get("method"),
                      "covered_start": fetched.get("covered_start"),
@@ -235,7 +259,13 @@ def run_windows(info, windows, args, opts, audio_dir, prompt):
                      "segments": fetched.get("segments"),
                      "missing_segments": fetched.get("missing_segments"),
                      "bytes": fetched.get("bytes"),
-                     "audio_seconds": round(covered, 2),
+                     "audio_seconds": round(audio_seconds, 3),
+                     "incomplete": bool(fetched.get("incomplete")),
+                     "missing_intervals": missing_intervals,
+                     "missing_fragments": (fetched.get("missing_fragments") or [])[:20],
+                     "missing_fragments_truncated": bool(
+                         fetched.get("missing_fragments_truncated")),
+                     "timeline": tl,
                      "asr_s": cost, "asr_segments": count,
                      "warnings": fetched.get("warnings") or []})
         print("  %s：%d 段 / %d 字，ASR %.2fs"
@@ -251,7 +281,48 @@ def run_windows(info, windows, args, opts, audio_dir, prompt):
             "asr_s": round(asr_s, 2), "covered_total": round(covered_total, 2),
             "timeline_start": round(min(s for s, _ in spans), 3) if spans else None,
             "timeline_end": round(max(e for _, e in spans), 3) if spans else None,
+            # absolute timeline facts: what was decoded, what is silence padding
+            "audio_spans": ms._merge_intervals(audio_spans),
+            "missing_intervals": ms._merge_intervals(missing_all),
+            "missing_segments": missing_segments_total,
+            "incomplete_windows": incomplete_windows,
+            "unreliable_windows": unreliable,
+            "discontinuity_crossed": discontinuity_crossed,
+            "requested_seconds": round(sum(we - ws for ws, we in windows), 3),
             "dll_dirs": dll_dirs}
+
+
+def judge_status(items, failed, incomplete_windows, unreliable, coverage_ratio,
+                 qc_status=None):
+    """Task-level verdict, deliberately separate from exit codes and QC status.
+
+    A generated MD file is not success: a window that lost fragments is padded
+    with silence (timestamps stay right, the words are missing), so the run is
+    partial at best. A window whose decoded audio does not line up is worse:
+    every downstream timestamp may be off, so it needs human review.
+    """
+    if not items:
+        return "failed", ["没有任何窗口转写成功"]
+    reasons = []
+    if unreliable:
+        reasons.append("时间轴不可靠：%d 个窗口的解码结果与请求区间不一致"
+                       % len(unreliable))
+    if incomplete_windows:
+        reasons.append("窗口不完整：%d 个窗口缺失分片，缺失部分以静音占位"
+                       % len(incomplete_windows))
+    if failed:
+        reasons.append("取音频/转写失败窗口 %d 个" % len(failed))
+    if coverage_ratio < 0.98 and not (incomplete_windows or failed):
+        reasons.append("请求区间只覆盖 %.1f%% 音频" % (coverage_ratio * 100))
+    if qc_status == "ERROR":
+        return "failed", reasons + ["QC：ERROR（输出数据/格式错误）"]
+    if qc_status == "REVIEW":
+        return "needs_review", reasons + ["QC：REVIEW（需人工复核）"]
+    if unreliable:
+        return "needs_review", reasons
+    if reasons:
+        return "partial", reasons
+    return "completed", []
 
 
 def summarize(items, covered_total, asr_s, prompt, args, info, windows, result, start, end):
@@ -264,6 +335,16 @@ def summarize(items, covered_total, asr_s, prompt, args, info, windows, result, 
     # last.e (79.5) > duration (20) and reports a hallucinated tail.
     timeline_start = result.get("timeline_start")
     timeline_end = result.get("timeline_end") or covered_total
+    requested_seconds = float(result.get("requested_seconds") or (end - start))
+    audio_seconds = round(covered_total, 3)
+    coverage_ratio = (max(0.0, min(1.0, audio_seconds / requested_seconds))
+                      if requested_seconds > 0 else 1.0)
+    coverage_ratio = round(coverage_ratio, 4)
+    missing_intervals = result.get("missing_intervals") or []
+    incomplete_windows = result.get("incomplete_windows") or []
+    unreliable = result.get("unreliable_windows") or []
+    task_status, task_reasons = judge_status(
+        items, result["failed"], incomplete_windows, unreliable, coverage_ratio)
     stats = {
         "chars_per_min": round(len(text) / minutes, 1) if minutes else 0,
         "segs_per_min": round(len(items) / minutes, 1) if minutes else 0,
@@ -281,7 +362,10 @@ def summarize(items, covered_total, asr_s, prompt, args, info, windows, result, 
         "window": {
             "start": round(timeline_start if timeline_start is not None else start, 3),
             "end": round(timeline_end, 3),
-            "seconds": round(covered_total, 2),
+            "seconds": audio_seconds,
+            "requested_seconds": round(requested_seconds, 3),
+            "coverage_ratio": coverage_ratio,
+            "incomplete": bool(incomplete_windows),
             "requested_start": start,
             "requested_end": end,
             "chunk_seconds": args.chunk,
@@ -309,6 +393,24 @@ def summarize(items, covered_total, asr_s, prompt, args, info, windows, result, 
         "failed_windows": [{"start": a, "end": b, "error": msg}
                            for a, b, msg in result["failed"]],
         "warnings": result["warnings"],
+        "timeline": {
+            "placement": "playlist",
+            "requested": [start, end],
+            "audio_intervals": result.get("audio_spans") or [],
+            "audio_seconds": audio_seconds,
+            "coverage_ratio": coverage_ratio,
+            "missing_intervals": missing_intervals,
+            "missing_audio_s": round(sum(b - a for a, b in missing_intervals), 3),
+            "missing_segments": result.get("missing_segments") or 0,
+            "discontinuity_crossed": bool(result.get("discontinuity_crossed")),
+            "windows_total": len(result["rows"]),
+            "windows_incomplete": len(incomplete_windows),
+            "windows_failed": len(result["failed"]),
+            "unreliable_windows": unreliable,
+            "reliable": not unreliable,
+            "complete": not incomplete_windows and not result["failed"],
+        },
+        **tasks.normalize(task_status, task_reasons),
         "error": None,
     }
 
@@ -379,6 +481,9 @@ def main(argv=None):
           % (data["source"]["platform_label"] or data["source"]["platform"],
              data["source"]["title"] or data["source"]["url"],
              base.hms(args.start), base.hms(end))]
+    if data["task_status"] != "completed":
+        md.append("- 任务状态: %s | %s\n\n"
+                  % (data["task_status"], "；".join(data["task_reasons"])))
     for x in data["segments"]:
         md.append("[%.2f - %.2f] %s\n\n" % (x["s"], x["e"], x["t"]))
     tr.write_pair(args.out, data, md_path, md)
@@ -389,6 +494,14 @@ def main(argv=None):
                       "red": verdict.get("red"), "warn": verdict.get("warn"),
                       "max_gap_s": verdict.get("max_gap_s"),
                       "tail_gap_s": verdict.get("tail_gap_s")}
+        # a REVIEW from QC is a task-level "needs_review", not a clean success
+        status, reasons = judge_status(
+            data["segments"], data["timeline"]["windows_failed"],
+            data["timeline"]["windows_incomplete"],
+            data["timeline"]["unreliable_windows"],
+            data["timeline"]["coverage_ratio"], qc_status=verdict.get("status"))
+        if status != data["task_status"] or reasons != data["task_reasons"]:
+            data["task_status"], data["task_reasons"] = status, reasons
         write_json_only(args.out, data)
         if not args.json:
             print("QC：%s%s" % (verdict.get("status"),
@@ -406,8 +519,20 @@ def main(argv=None):
                  base.hms(win["start"]), base.hms(win["end"]),
                  len(data["segments"]), data["chars"],
                  " | CPU FALLBACK" if data["fallback"] else ""))
+        print("  任务状态：%s%s"
+              % (data["task_status"],
+                 ("：" + "；".join(data["task_reasons"]))
+                 if data["task_reasons"] else ""))
+        tl = data["timeline"]
+        if not tl["complete"]:
+            print("  窗口不完整：%d 个（缺失 %.2fs 音频，已以静音占位）"
+                  % (tl["windows_incomplete"], tl["missing_audio_s"]),
+                  file=sys.stderr)
         if data["failed_windows"]:
             print("  失败窗口 %d 个（见 JSON failed_windows）" % len(data["failed_windows"]),
+                  file=sys.stderr)
+        if not tl["reliable"]:
+            print("  警告：时间轴不可靠，见 JSON timeline.unreliable_windows",
                   file=sys.stderr)
         print("   json:", args.out)
         print("   md  :", md_path)

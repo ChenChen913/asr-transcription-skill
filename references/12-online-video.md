@@ -50,8 +50,8 @@
 | `EXT-X-MAP` 初始化段 | 前置一次请求，拼在分片前 |
 | `EXT-X-BYTERANGE` | 用 HTTP Range 只取字节区间 |
 | AES-128 | 取 key（带缓存）、显式 IV 或按 `EXT-X-MEDIA-SEQUENCE` 大端生成；纯 Python AES 实现，**不需要 cryptography/pycryptodome** |
-| 时间轴不连续 | `EXT-X-DISCONTINUITY` 记录到分片元数据与 warning，不静默重排 |
-| 分片缺失 / 网络中断 | 单分片失败记 `missing_segments`，保留已取到的部分并写 warning；全失败才报错 |
+| 时间轴不连续 | `EXT-X-DISCONTINUITY` 与 `EXT-X-MAP` 变化都切分连续游程（run），跨断点不拼接；断点记入分片元数据、warning 与 `timeline.discontinuity_crossed`，不静默重排 |
+| 分片缺失 / 网络中断 | 成功分片按连续性分组、各自解码后按原位置放回；缺失区间在原位补静音（不把后文音频前移），返回 `timeline.incomplete` / `missing_intervals` / `issues`，单分片失败记录后继续；全失败才报错 |
 | 超时 / 重试 | HTTP 层默认超时+重试；ffmpeg 网络读超时 20 s（`-rw_timeout`） |
 | 大小上限 | 单窗口 ≤ 1800 s / 600 分片 / 单分片 64 MB / 窗口 512 MB；超了明确报错，不硬撑 |
 
@@ -69,13 +69,25 @@ DRM（Widevine/PlayReady/FairPlay）**不支持也不绕过**：检测到就说�
  "wav": "...", "elapsed": 0.68, "covered": true, "warnings": []}
 ```
 
-- HLS 按分片取，**分片边界天然更宽**（上例实际覆盖 54–78 s），但输出 WAV 会精确裁到请求的 [60,75)，ASR 时间戳按请求段对齐。
+- HLS 按分片取，**分片边界天然更宽**（上例实际覆盖 54–78 s），但输出 WAV 会精确裁到请求的 [60,75)，ASR 时间戳按请求段对齐；窗口内若有分片缺失，缺失区间同样按原位置补静音，WAV 长度与请求区间一致（见下节「窗口完整性契约」）。
 - 本地文件走 FFmpeg 输入侧 seek；HTTP 直链走 FFmpeg + Range；yt-dlp 平台最后才用 `--download-sections` 兜底（会真正下载该区间，成本最高）。
 - 音频统一 16 kHz 单声道 WAV，与主项目所有方案共用同一份输入。
 
+## 窗口完整性契约
+
+窗口取音频不只返回一段 WAV，还返回「这段 WAV 里哪些秒是真音频、哪些秒是静音占位」。契约固定为：
+
+- `covered_start` / `covered_end` 恒等于请求的 `start` / `end`，WAV 与请求区间 `[start, end)` 精确对齐；**缺失分片不会让区间缩水，只会让对应秒数变成静音**。
+- `timeline` 块：`placement`（HLS 窗口恒为 `playlist`，即按清单中的位置摆放）、`reliable`（解码结果与请求区间对得上；有 `issues` 时为 `false`）、`incomplete`（存在缺失区间）、`requested`（`[start, end]`）、`missing_intervals`（缺失秒区间）、`audio_intervals`（真实音频秒区间）、`audio_seconds`（真实音频总秒数）、`missing_segments`（缺失分片数）、`discontinuity_crossed`（窗口是否跨断点）、`issues`（不可靠原因，人读文本）。
+- HLS 路径顶层另给 `incomplete` / `missing_intervals` / `audio_intervals` / `audio_seconds` / `window_seconds`，以及 `missing_fragments`（前 100 条缺失分片明细，超出时 `missing_fragments_truncated=true`）。
+- 非 HLS 路径（本地 / HTTP / yt-dlp）也补同样的 `timeline` 块，`placement` 记为实际取法；没有缺失时 `reliable=true`、`incomplete=false`。
+- `fetch_frame` 在 HLS 下只取覆盖目标时间点的那一个分片；**该分片缺失时直接抛 `StreamError`**（不取相邻分片画面冒充），结果里带 `segment_start` / `segment_end` / `segment_count` / `missing_segments` / `missing_intervals`。窗口别处缺失只写 warning，不影响这一帧。
+
+`qc_check.py` 对带 `timeline` 块（在线产物）的 JSON 新增两个 RED：`AUDIO WINDOW INCOMPLETE`（窗口缺音频，报缺失秒数与区间）和 `TIMELINE UNRELIABLE`（`timeline.reliable=false`，该文件时间戳不可信）。旧 JSON 没有 `timeline` 时判定与以前完全一致。
+
 ## 取帧：一帧只碰一个分片
 
-`fetch_frame(info, ts, out_jpg, opts, width=960)`：HLS 只下载覆盖该时间点的分片（约 1 MB），直链用 Range，本地免费。窗口 TS 的 PTS 可能不从 0 开始，所以 HLS 一律**输出侧 seek**（`-i` 之后再 `-ss`）；这个坑已在 `scripts/media_stream.py` 里踩过并修好。
+`fetch_frame(info, ts, out_jpg, opts, width=960)`：HLS 只下载覆盖该时间点的分片（约 1 MB），直链用 Range，本地免费。窗口 TS 的 PTS 可能不从 0 开始，所以 HLS 一律**输出侧 seek**（`-i` 之后再 `-ss`）；这个坑已在 `scripts/media_stream.py` 里踩过并修好。覆盖目标时间点的分片缺失时直接拒绝（`StreamError`），不取相邻分片充数。
 
 ## 按需转写：模型只加载一次
 
@@ -88,6 +100,8 @@ DRM（Widevine/PlayReady/FairPlay）**不支持也不绕过**：检测到就说�
 
 **窗口口径**：`duration` 是绝对时间轴末尾，`segments` 是原始绝对时间；另给 `window: {start, end, seconds}`。`qc_check.py` 见到 `window` 时按窗口长度算密度、<60 s 跳过密度告警，tail/gap 仍按绝对时间轴判。
 
+**完整度与任务状态**：每个窗口的 `timeline` 会汇总到顶层 `timeline`：`coverage_ratio`（真实音频 / 请求秒数）、`audio_seconds`、`missing_intervals`、`missing_audio_s`、`missing_segments`、`windows_incomplete` / `windows_failed`、`unreliable_windows`、`reliable` / `complete`；`window` 块也带 `coverage_ratio`。产物顶层写 `task_status` + `task_reasons`（`scripts/task_status.py` 四态：`completed` / `partial` / `needs_review` / `failed`，严重度只升不降）。**写 MD 或退出码 0 都不等于 completed**。
+
 ## 失败与成本（实测，2026-11-30）
 
 | 场景 | 实测 |
@@ -99,7 +113,7 @@ DRM（Widevine/PlayReady/FairPlay）**不支持也不绕过**：检测到就说�
 | 本地 WAV 2–7 s | 0.07 s，不联网 |
 | 41 分钟节目整片 | 约 350 MB（本工具不下载整片） |
 
-失败语义：**不伪造成功**。窗口部分失败写 `failed_windows` 与 warning；平台不可用按 `status` 分类；解析失败与"视频不存在"分开说。
+失败语义：**不伪造成功**。窗口部分失败写 `failed_windows` 与 warning，**不会**让顶层 `error` 非空；任务级结论看 `task_status`（覆盖缺失 → `partial`，时间轴不可靠 → `needs_review`），只有全部窗口失败才非零退出。平台不可用按 `status` 分类；解析失败与"视频不存在"分开说。
 
 ## 常用命令
 
@@ -115,4 +129,7 @@ python scripts/online_transcribe.py "<URL>" --model "D:\hf-models\faster-whisper
 
 # 抽 4 帧 + 摘要 + QC
 python scripts/video_digest.py "<URL>" --out-dir digest --start 60 --end 140 --frames 4
+
+# 把已转写好的 JSON 导出为 SRT/VTT（不重跑 ASR、不改源 JSON）
+python scripts/to_subtitle.py "digest/A1.json" --format both
 ```

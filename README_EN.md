@@ -6,11 +6,11 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/python-3.13.x-3776ab.svg" alt="Python 3.13.x"></a>
   <img src="https://img.shields.io/badge/platform-Windows%2011%20%C2%B7%20verified-lightgrey.svg" alt="Platform: Windows 11, verified">
-  <img src="https://img.shields.io/badge/tests-1928%20offline%20assertions-brightgreen.svg" alt="1928 offline assertions">
+  <img src="https://img.shields.io/badge/tests-2291%20offline%20assertions-brightgreen.svg" alt="2291 offline assertions">
   <a href="https://github.com/ChenChen913/asr-transcription-skill/actions/workflows/tests.yml"><img src="https://github.com/ChenChen913/asr-transcription-skill/actions/workflows/tests.yml/badge.svg" alt="tests"></a>
 </p>
 
-An agent-loadable Chinese audio/video transcription skill: **hearing** (speech transcription) + **seeing** (subtitle-track extraction / on-screen OCR) + **cross-checking the two** — and it can take an online video link directly: parse the platform first and fetch only the window it needs, never the whole video. 1928 offline assertions included.
+An agent-loadable Chinese audio/video transcription skill: **hearing** (speech transcription) + **seeing** (subtitle-track extraction / on-screen OCR) + **cross-checking the two** — and it can take an online video link directly: parse the platform first and fetch only the window it needs, never the whole video. 2291 offline assertions included.
 
 > [!NOTE]
 > This repository is AI-assisted. Every script and number has been verified by hand, and the process is recorded in [`ROADMAP.md`](ROADMAP.md). Platforms that were not tested are never described as supported — see [Known limitations](#known-limitations).
@@ -136,8 +136,8 @@ flowchart LR
 
 | Platform | Status | Measured evidence |
 |---|---|---|
-| CCTV Video (央视频) | ✅ Verified | Dedicated adapter (pure Python, not via yt-dlp). `yspapp.cn/6Ifc` *News Weekly* 2511.12 s / 1080p HLS 243 segments; windowed audio and frame extraction both ran for real |
-| Bilibili (B站) | ✅ Verified | `BV1Xf1xzoEiG`, 109.9 s, 15 formats, no subtitles, no cookie needed |
+| CCTV Video (央视频) | ✅ Verified | Dedicated adapter (pure Python, not via yt-dlp). `yspapp.cn/6Ifc` *News Weekly* 2511.12 s / 1080p HLS 243 segments; windowed audio, frame extraction and an online windowed ASR run (60–75 s, QC OK) all ran for real |
+| Bilibili (B站) | ✅ Verified | `BV1Xf1xzoEiG`, 109.9 s, 15 formats, no subtitle track (subtitles burned into the picture), no cookie needed; online windowed audio + ASR (5–25 s, QC OK) and frame extraction (10 s, 960×540) both really ran |
 | Weibo (微博) | ✅ Verified | 918 s, 4 formats, no cookie needed |
 | CCTV.com (央视网) | ✅ Verified | A 5572.8 s programme, 460p HLS only — **a different platform from CCTV Video** |
 | YouTube | ✅ Verified | 213 s, 49 formats, multi-language subtitles (on this machine through the system proxy) |
@@ -168,7 +168,7 @@ flowchart LR
 | Model | A CTranslate2 directory with 5 files: `config.json` / `model.bin` / `preprocessor_config.json` / `tokenizer.json` / `vocabulary.json` |
 | Disk | turbo about 1.51 GiB, large-v3 about 2.88 GiB |
 
-Model weights are **not** in this repository; download them yourself (Hugging Face or a mirror). Without a model, `check_env.py` and all ten test suites still run.
+Model weights are **not** in this repository; download them yourself (Hugging Face or a mirror). Without a model, `check_env.py` and all thirteen test suites still run.
 
 ### Install
 
@@ -258,7 +258,7 @@ To load it as a Skill inside another agent tool, follow that tool's documented d
 | Frame grabbing | Automated, needs FFmpeg | `scripts/frame_grab.py` |
 | Online on-demand transcription | Automated | `scripts/online_transcribe.py` |
 | Video transcript/summary orchestration | Automated | `scripts/video_digest.py` |
-| Regression tests | Automated | the ten suites under `tests/` |
+| Regression tests | Automated | the thirteen suites under `tests/` |
 | Audio extraction, cross-engine comparison, diff alignment, editing, record keeping | Agent workflow | The Skill tells the agent which command to run and how to read the result; no script |
 | Listening to the first/last segment, building a glossary, providing the reference transcript, checking commercial licences | Manual | Requires human judgement |
 
@@ -393,6 +393,7 @@ Here is one real run's output (a synthetic sample, shown to demonstrate the grad
 |---|---|---|
 | `[ERROR]` / `"errors"` | A deterministic input-data problem: missing field, non-numeric, `NaN` / `Infinity`, negative number, out of order, invalid `duration` | Fix the input or the producing script; **do not read it as "the transcript was wrong"** |
 | ↳ invalid timeline | Negative start / `end < start` / out of order: numbers parse, but no valid timeline | Set the three time metrics to `null`, `has_timestamps=false`, write `INVALID TIMELINE` in `note`; text metrics such as `chars` still work |
+| ↳ audio window incomplete / timeline unreliable | The online HLS window has missing segments (padded with silence) or the decoded duration does not match: `AUDIO WINDOW INCOMPLETE` / `TIMELINE UNRELIABLE` | The text and timestamps in those intervals cannot be trusted: listen back or re-fetch the window, and do not treat it as a complete transcript; check `timeline.reliable` / `timeline.incomplete` in the JSON |
 | `[RED/REVIEW]` / `"red"` | A risk signal: overlap, empty text, overrun, long gap, prompt echo, no timestamps | Review the corresponding interval by hand; **this is not proof of an error** |
 | `[warn]` | A coarse metric is out of range: character density, segment count, empty tail | Reference only; does not affect the exit code by itself |
 
@@ -493,8 +494,31 @@ One command strings together "find text → on-demand ASR → frame grabbing →
 | `transcript.json/.md` | The raw transcription artefacts when ASR is used (same schema as `transcribe.py`) |
 | `frames/` | The extracted frames and `index.json` |
 
-Text sources are ordered by trustworthiness: user's official text > platform official subtitle track > local subtitle track > platform auto captions (requires `--allow-auto-captions`) > ASR. `assess_text` computes coverage and density, and **only declares a "reliable full text" when the timeline is reliable and coverage is ≥ 80%**, which is the only case where ASR is skipped; user-provided official text is always marked `reliable_full_text=false` with a notice that it was "not automatically compared with the video". The summary uses extractive methods only (term frequency + position weighting); **without a vision model it does not pretend to understand the picture**: `summary.visual.available=false`, the reason is written inside, and the picture only contributes frames for a human to inspect.
+Text sources are ordered by trustworthiness: user's official text > platform official subtitle track > local subtitle track > platform auto captions (requires `--allow-auto-captions`) > ASR. `assess_text` computes coverage and density, and **only declares a "reliable full text" when the timeline is reliable and coverage is ≥ 80%**, which is the only case where ASR is skipped; user-provided official text is always marked `reliable_full_text=false` with a notice that it was "not automatically compared with the video". The summary is extractive only: duplicate sentences are dropped, time buckets spread the picks across the whole video when a timeline is available, each picked sentence keeps its original timestamps and its source label (`asr` / `official`), and a combined summary identical to the speech summary is not rendered twice; **without a vision model it does not pretend to understand the picture**: `summary.visual.available=false`, the reason is written inside, and the picture only contributes frames for a human to inspect.
 
+
+### Task status and subtitle export
+
+Since v1.4, every product JSON carries a pair of top-level fields: `task_status` (`completed` / `partial` / `needs_review` / `failed`) and `task_reasons` (a list of reasons, written in Chinese). They answer "did this task actually complete", which is not the same question as the existing `status` / `qc.status` / `windows`:
+
+| Value | Meaning |
+|---|---|
+| `completed` | The requested product exists and nothing is known to be missing |
+| `partial` | A product exists, but its known coverage is less than requested: an online window lacks audio, the subtitles cover only part of the clip, or some files in a batch failed |
+| `needs_review` | A product exists, but known signals say it may be untrustworthy: the timeline is unreliable, QC returned REVIEW, or the cross-check has a disagreement waiting for adjudication |
+| `failed` | No usable product: no text/segments, QC returned ERROR, or every window failed |
+
+`transcribe.py` / `extract_subs.py` / `ocr_subs.py` / `online_transcribe.py` / `merge_sources.py` / `video_digest.py` all write the pair; `batch_transcribe.py` writes it at the top level of `_batch/summary.json`. **Writing the MD and exit code 0 do not mean `completed`** — for example, an online transcription that lost a window still exits 0, but `task_status=partial`, with the reasons in `task_reasons`.
+
+A segment-level timeline is enough to make subtitles: `to_subtitle.py` exports SRT / VTT straight from an existing JSON, without re-running ASR or changing the source JSON:
+
+```powershell
+python scripts/to_subtitle.py "out/01.json"                  # writes 01.srt + 01.vtt beside it
+python scripts/to_subtitle.py "out/*.json" --format srt --out-dir subs
+python scripts/to_subtitle.py "out/01.json" --force          # overwrite the existing same-named .srt/.vtt
+```
+
+Timestamps are rounded to whole milliseconds with `int(round(seconds × 1000))` and are not truncated past the hour; newlines inside a cue are collapsed to spaces (a blank line would cut the cue short), and VTT additionally escapes `&` / `<` / `>` / `-->`. Segments that cannot be represented (invalid, negative, non-finite, `e <= s`, out of order, empty text) are skipped and counted — **timestamps are never silently rewritten**; an existing same-named `.srt` is not overwritten by default (the source video may bring its own sidecar subtitle). Exit codes: 0 clean, 1 at least one file was written but some cues were skipped or an input failed, 2 nothing was written at all (including when the same-named `.srt` / `.vtt` already exists and `--force` was not given).
 
 ### Output format
 
@@ -510,6 +534,7 @@ The JSON from `transcribe.py` has segment-level timestamps only, no word-level `
 | `load_s` / `asr_s` / `rtf_x` | Load time / pure inference time / real-time factor. `asr_s` excludes loading |
 | `fallback` / `fallback_load_s` | Non-null means a fallback happened, with the original exception; the latter is the load time already spent on the failed attempt |
 | `error` | Failure reason, `null` on success |
+| `task_status` / `task_reasons` | Whether the task really completed (`completed` / `partial` / `needs_review` / `failed`) and why; see [Task status and subtitle export](#task-status-and-subtitle-export) |
 
 Extra fields in the online / digest artefacts (none of the original keys has moved; new keys are additive):
 
@@ -524,6 +549,8 @@ Extra fields in the online / digest artefacts (none of the original keys has mov
 | `summary` | digest | four parts: `speech` / `official` / `visual` (false + reason when unavailable) / `combined` |
 | `frames` | digest | frame count, directory, per-frame time and file |
 | `qc` | digest / online_transcribe --qc | separate QC results for the ASR and for the text |
+| `task_status` / `task_reasons` | all products | completion state and reasons (same table as above) |
+| `timeline` | online_transcribe / media_stream | `reliable` / `incomplete` / `requested` / `audio_intervals` / `missing_intervals` / `audio_seconds` / `coverage_ratio` / `missing_segments` / `discontinuity_crossed`: which intervals of audio were actually obtained |
 
 
 ### The three post-run checks
@@ -687,12 +714,22 @@ The five scripts share one set of "source parameters": `--cookies PATH` / `--coo
 | `--frames N` / `--no-frames` | 8 / off | Frame count; with `--mode frames` a grab always happens |
 | `--summary-chars` / `--summary-sentences` | 600 / 6 | Extractive summary caps on characters and sentences |
 
+**to_subtitle.py**
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `inputs...` | required | One or more product JSONs (transcribe / online_transcribe / extract_subs / ocr_subs / digest all work) |
+| `--out-dir` | empty | Write the subtitles to this directory; defaults to the same directory as the JSON |
+| `--format` | `both` | `srt` / `vtt` / `both` |
+| `--force` | off | Overwrite an existing same-named `.srt` / `.vtt`; by default it does not overwrite, because the file could be the source video's own subtitles |
+| `--json` | off | Machine-readable report |
+
 
 ## Project structure
 
 ```text
 asr-transcription/
-├── SKILL.md                  # main file (115 lines): trigger conditions + dual local/online workflow + routing table + three hard rules
+├── SKILL.md                  # main file (175 lines): trigger conditions + dual local/online workflow + routing table + three hard rules
 ├── README.md / README_EN.md  # this file and the Chinese original
 ├── ROADMAP.md                # version log, conditional items, red lines, maintenance checks
 ├── NOTICE.md                 # scope of the licence and third-party attribution
@@ -739,8 +776,10 @@ asr-transcription/
 │   ├── media_stream.py       # online: windowed audio / single frame, never the whole video
 │   ├── frame_grab.py         # frame grabbing: time point/interval/count/scene + dedup + index
 │   ├── online_transcribe.py  # online on-demand transcription: reuses transcribe's model and fallback
-│   └── video_digest.py       # orchestration: text first → ASR → frames → summary → QC
-├── tests/                    # ten zero-dependency suites, 1928 assertions in total
+│   ├── video_digest.py       # orchestration: text first → ASR → frames → summary → QC
+│   ├── task_status.py        # shared four-state task status (completed/partial/needs_review/failed)
+│   └── to_subtitle.py        # export SRT/VTT from an existing JSON, no re-running ASR, no editing the source JSON
+├── tests/                    # thirteen zero-dependency suites, 2291 assertions in total
 └── docs/
     ├── 转写经验_通用版.md      # the unsplit original notes; references win when they conflict
     ├── 字幕识别与OCR_调研与设计.md  # three routes and measurements; subtitle track → v0.6, hard subtitles → v0.7
@@ -756,7 +795,7 @@ Three loading levels: `name` + `description` always resident → `SKILL.md` afte
 
 ```powershell
 python -m compileall -q scripts tests adapters
-python tests/run_smoke.py            # QC contract: 40 input classes x text/JSON
+python tests/run_smoke.py            # QC contract: 43 input classes x text/JSON
 python tests/run_transcribe_unit.py  # fallback decision, timing semantics, atomic artefact write
 python tests/run_subs_unit.py        # subtitle parsing, track selection, sidecar fallback
 python tests/run_batch_unit.py       # batch planning, skip criteria, end-to-end integration
@@ -766,25 +805,31 @@ python tests/run_adapters_unit.py    # AES vectors, MediaInfo contract, m3u8, ad
 python tests/run_stream_unit.py      # windowed fetching, routing, missing segments, HLS decoding parameters
 python tests/run_frames_unit.py      # frame planning, dedup, index, reuse
 python tests/run_digest_unit.py      # subtitle parsing, coverage assessment, summary, QC window semantics
+python tests/run_online_unit.py      # online on-demand transcription: window planning, task status, timeline aggregation
+python tests/run_status_unit.py      # task_status vocabulary and the per-script judge_task matrix
+python tests/run_subtitle_unit.py    # JSON→SRT/VTT: millisecond rounding, bad-cue skipping, no overwrite, source untouched
 ```
 
 Actual run result (2026-11-30):
 
 ```text
-40 cases x (text + --json), 1104 assertions, 0 failures.
+43 cases x (text + --json), 1183 assertions, 0 failures.
 43 assertions, 0 failures.
 79 assertions, 0 failures.
 145 assertions, 0 failures.
 106 assertions, 0 failures.
 74 assertions, 0 failures.
 126 assertions, 0 failures.
-78 assertions, 0 failures.
+174 assertions, 0 failures.
 63 assertions, 0 failures.
-110 assertions, 0 failures.
-(1928 in total, 0 failures)
+130 assertions, 0 failures.
+53 assertions, 0 failures.
+46 assertions, 0 failures.
+69 assertions, 0 failures.
+(2291 assertions in total, 0 failures)
 ```
 
-None of the ten needs network, a model, a GPU or ffmpeg. The batch end-to-end case drives `main()` with a fake `transcribe.py`, covering success, failure, skip, retry after a fix, and half-written artefacts; the subtitle unit test points `ffprobe` at a non-existent program to verify that a sidecar subtitle still produces a transcript without a probe; the OCR, cross-check and four online suites only test pure functions or mock HTTP/ffmpeg, so they run whether or not the OCR runtime or yt-dlp is installed.
+None of the thirteen needs network, a model, a GPU or ffmpeg. The batch end-to-end case drives `main()` with a fake `transcribe.py`, covering success, failure, skip, retry after a fix, and half-written artefacts; the subtitle unit test points `ffprobe` at a non-existent program to verify that a sidecar subtitle still produces a transcript without a probe; the OCR, cross-check and five online suites only test pure functions or mock HTTP/ffmpeg, so they run whether or not the OCR runtime or yt-dlp is installed; `run_subtitle_unit.py` even checks the sha256 of the source JSON, confirming that export does not modify the original file.
 
 ### The "false green" trap on Windows
 
@@ -802,7 +847,7 @@ python tests/run_smoke.py
 1. **Never break existing `--json` keys**: `error` / `red` / `warn` / `duration` / `has_timestamps` / `note` and all metric keys stay. New fields are additive only.
 2. **No hard dependencies, no network, no uploading material**: tests must stay zero-dependency and repeatable offline. yt-dlp is an **optional external tool**, not a hard dependency; `adapters/` and the online tests never touch the network.
 3. **No audio, model weights, transcripts, credentials, or absolute local paths in the repository.**
-4. **Keep `SKILL.md` lean** (115 lines): new details go down to `references/`, architecture notes go to `README.md`, and version planning goes to `ROADMAP.md`.
+4. **Keep `SKILL.md` lean** (now 175 lines): new details go down to `references/`, architecture notes go to `README.md`, and version planning goes to `ROADMAP.md`.
 5. **ERROR ≠ a wrong transcript**: ERROR is an input-data problem; RED needs human review. Neither may be described as "the transcript was wrong".
 
 Details in [`ROADMAP.md`](ROADMAP.md) section 3 and [`references/08-methodology.md`](references/08-methodology.md).
@@ -817,7 +862,7 @@ A: Existing files do not mean loadable. cuBLAS / cuDNN usually live under the **
 A: Pin to `av<19`. faster-whisper 1.2.1 does not ship PyAV 19 support in that release (upstream main has the fix, but it was not shipped with this release). For the same reason, Python 3.14 is out of scope.
 
 **Q: Why is there no `--word-timestamps`?**
-A: `transcribe.py` outputs segment-level `s` / `e` / `t` only and never writes `words`. Keeping a flag that only affects decoding and does not change the output would make people believe they have word timestamps, so it was removed. Word timestamps, speaker diarisation and SRT export are item C3 in `ROADMAP.md`, unscheduled.
+A: `transcribe.py` outputs segment-level `s` / `e` / `t` only and never writes `words`. Keeping a flag that only affects decoding and does not change the output would make people believe they have word timestamps, so it was removed. Word timestamps and speaker diarisation remain item C3 in `ROADMAP.md`, unscheduled; since v1.4, SRT / VTT can be exported from the segment-level JSON with `scripts/to_subtitle.py` (export does not turn segment-level timestamps into word-level ones).
 
 **Q: `--json` redirected to a file cannot be read by other tools?**
 A: Since v0.4.3, non-TTY output is forced to UTF-8. Older versions emitted GBK bytes on Chinese Windows, which is not valid JSON. Upgrade to v0.4.3 or newer; TTY output still uses the local code page, so on-screen display is unaffected.
@@ -861,7 +906,7 @@ Online resolution results are graded by **actual measurement**, never padded wit
 
 | Grade | Platforms | Current state |
 |---|---|---|
-| Verified | CCTV Video, Bilibili, Weibo, CCTV.com, YouTube | Real links ran metadata / streams / subtitles / audio / frames / transcription; CCTV Video and CCTV.com are two independent adapters |
+| Verified | CCTV Video, Bilibili, Weibo, CCTV.com, YouTube | Real links ran metadata / streams / subtitles / audio / frames; **Bilibili (5–25 s) and CCTV Video (60–75 s) really ran an online windowed transcription**, and frame extraction really ran on both; the other platforms have not been run one by one; CCTV Video and CCTV.com are two independent adapters |
 | Partially supported | Tencent Video | Gets a 720p direct link, but the title is a placeholder and the duration is missing; use it only as "there is a stream" |
 | Needs a login cookie | Douyin, Xigua, Youku, Vimeo | The adapter reports `needs_cookie` explicitly; `--cookies` can be passed as needed; success is never faked |
 | Currently failing | Xiaohongshu, iQIYI | Anti-bot / site redesign; reports a resolution error and waits for upstream or a dedicated solution |
@@ -872,7 +917,7 @@ Platforms such as Kuaishou and WeChat Channels are **not "unable to transcribe v
 
 ### Capability boundaries
 
-- **Segment-level timestamps only.** No word-level `words`, no speaker diarisation, no direct SRT / VTT export (the `.srt` written by subtitle-track extraction comes from the source file, not from transcription).
+- **Segment-level timestamps only.** No word-level `words`, no speaker diarisation. SRT / VTT can be exported from the segment-level JSON with `scripts/to_subtitle.py` (since v1.4), but export only changes the container and does not give word-level timing; the `.srt` produced by subtitle-track extraction comes from the source file, not from transcription.
 - **"Seeing" has two grades, both with boundaries.** With a text subtitle track or a sidecar `.srt/.ass/.ssa/.vtt`, `extract_subs.py` extracts directly with zero inference (`engine=subtitle-track`); without one it falls to `ocr_subs.py` frame-by-frame OCR (`engine=ocr`). **Bitmap subtitle tracks (PGS/VobSub/DVB), vertical text, styled captions and occluded text are still unreadable**; OCR reads only the lower half of the picture, so subtitles at the top are not found. Text overlaid on the **same line** as the subtitle cannot be separated either — splitting by vertical position separates different lines, not two pieces of text inside one line; what can be separated is the kind of fixed set-dressing that sits on its own line and changes more slowly than the dialogue (bullet lists, chapter labels, flowcharts), removed by change cadence, 50 runs across 6 clips; but a chart that changes on every frame still leaks through (7 of 25 clips). It is slower than transcription (about 0.38 s per frame) and needs the OCR runtime installed separately — without it that script fails loudly and exits, and the other five scripts are unaffected.
 - **Text that is too small is read inaccurately.** On material such as 640×360 a line is only a dozen-odd pixels tall, and the same subtitle reads differently under two paddings (measured agreement 0.815). Its output is still usable, but the error rate is clearly higher than on 720p/1080p vertical video.
 - **Hearing has almost no resistance to English proper nouns.** In 25 Chinese interview videos, `RAG` was heard as `RIG` / `REG` **32 times**, and `DeepSeek`, `LangChain`, `Claude` were **never once spelled right**; OCR on the same material got them 6 / 6 / 4 times. English abbreviations must be filled back from "seeing" or a glossary — an ASR-only draft will always be wrong.
@@ -891,7 +936,7 @@ Platforms such as Kuaishou and WeChat Channels are **not "unable to transcribe v
 - **No directory-level summary report.** `_batch/summary.json` is per file; there are no cross-directory statistics.
 
 - **Official transcripts on web pages are not fetched automatically.** Finding an article on the same topic, or a "transcript" on the page, does not count — it may be a different episode, may cover only one segment, and may have no timeline. Official text must be downloaded or copied into a file by the user and passed with `--official-text`; the artefact marks it `user-file` and `reliable_full_text=false` (not automatically compared with the video).
-- **Online subtitles are used as text only, never exported as SRT / VTT.** Platform subtitle tracks may carry signatures and expiry; the artefact records only the language, name, format and host, never the full URL.
+- **Online subtitles are used as text only.** Their segment-level JSON can equally be exported to SRT / VTT with `to_subtitle.py`; platform subtitle tracks may carry signatures and expiry, so the artefact records only the language, name, format and host, never the full URL.
 - **DASH (.mpd) is not parsed in-house.** It is handed to FFmpeg, and probe_media marks it partially supported; only HLS goes through the in-house windowed fetch.
 - **Online resolution is affected by site redesigns.** A link that works today may report error tomorrow; that is a parser problem, not a disappearing video. Re-run `probe_media --json` to see the exact error class.
 - **Tencent Video metadata is untrustworthy**; Xiaohongshu and iQIYI currently fail to resolve — for these, do not read "could not obtain" as "the video has no content".
@@ -929,7 +974,7 @@ Each part's JSON timeline starts at 0, so when joining, add that part's start of
 | turbo / CPU | about 2.6–2.9× | about 1.4–1.5 GB | 0 | Slow |
 | SenseVoice q8 GGUF / CPU | about 27–28× | about 0.36–0.37 GB | 0 | Preview / comparison / missing-segment hints |
 
-Source: measured on one machine on 2026-11-05, **4 clips** of Chinese speech (1.31 / 1.50 / 2.12 / 3.90 minutes), **28 runs across 9 configurations**, with about ±30% variance. The sample is in the single digits, so it can only indicate relative order; **it is not a cross-machine benchmark**, and does not extrapolate to meetings or read-aloud material. Long audio was measured separately on 2026-11-06: a 44.2-minute documentary took 91.9 s (28.9×) and a 158.5-minute film 172.8 s (55.0×), neither failed, and VRAM did not grow with duration; both consist of long music/silence stretches, so the higher ratios do not imply fast speech. Full table and definitions in `references/01-selection.md` `1.7.
+Source: measured on one machine on 2026-11-05, **4 clips** of Chinese speech (1.31 / 1.50 / 2.12 / 3.90 minutes), **28 runs across 9 configurations**, with about ±30% variance. The sample is in the single digits, so it can only indicate relative order; **it is not a cross-machine benchmark**, and does not extrapolate to meetings or read-aloud material. Long audio was measured separately on 2026-11-06: a 44.2-minute documentary took 91.9 s (28.9×) and a 158.5-minute film 172.8 s (55.0×), neither failed, and VRAM did not grow with duration; both consist of long music/silence stretches, so the higher ratios do not imply fast speech. Full table and definitions in `references/01-selection.md` §1.7.
 
 ## Third-party projects and licenses
 
@@ -1002,7 +1047,7 @@ This repository is maintained by ChenChen913 as a personal project, with no comm
 
 - **Bugs and feature requests**: go to [Issues](https://github.com/ChenChen913/asr-transcription-skill/issues). Include the command, exit code, original error text, and the output of `check_env.py` (with local paths removed).
 - **PRs**: welcome, but there is no fixed process and no guarantee of timely handling. Open an issue first to explain what you are solving, so a large change is not rejected.
-- **Before submitting**: all ten test suites green, and run once more with `PYTHONUTF8` / `PYTHONIOENCODING` cleared (see [Development](#development)).
+- **Before submitting**: all thirteen test suites green, and run once more with `PYTHONUTF8` / `PYTHONIOENCODING` cleared (see [Development](#development)).
 - **Do not commit**: model weights, audio material, transcripts, credentials, absolute local paths.
 - **Do not add features just to support more models.** The goal of this repository is transcription quality and a reliable workflow, not model count.
 

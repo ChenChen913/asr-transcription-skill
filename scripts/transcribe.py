@@ -24,6 +24,12 @@ import time
 import unicodedata
 import wave
 
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+
+import task_status as tasks  # noqa: E402
+
 DEFAULT_PROMPT = "以下是普通话的句子，请使用简体中文，并加上标点符号。"
 
 # A substring match on "type name + message". Deliberately tight: falling back
@@ -97,6 +103,20 @@ def read_duration(path):
         print("WAV has zero length: %s" % path, file=sys.stderr)
         sys.exit(2)
     return duration
+
+
+def judge_task(items):
+    """Empty transcript -> needs_review, not a silent success.
+
+    A file with 0 segments still produces a valid JSON/MD pair, so exit code
+    and file existence cannot be used as proof of success: qc_check.py rejects
+    it as ERROR. Silent audio legitimately yields no speech, so this is not
+    "failed" either - it needs a human to confirm the input.
+    """
+    if items:
+        return tasks.normalize("completed")
+    return tasks.normalize(
+        "needs_review", ["transcript is empty: verify the audio contains speech"])
 
 
 def write_pair(json_path, data, md_path, lines):
@@ -270,11 +290,16 @@ def main():
         "cuda_dll_dirs": dll_dirs, "fallback": fallback,
         "fallback_load_s": fallback_load_s, "error": None,
     }
+    out.update(judge_task(items))
 
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     md_path = os.path.splitext(a.out)[0] + ".md"
-    md = ["# %s\n\n- 设备: %s / %s | 时长: %.2fs | 实时倍率: %s×\n\n"
+    md = ["# %s\n\n- 设备: %s / %s | 时长: %.2fs | 实时倍率: %s×\n"
           % (out["tag"], device, compute, duration, out["rtf_x"])]
+    if out["task_status"] != "completed":
+        md.append("- 任务状态: %s（%s）\n"
+                   % (out["task_status"], "；".join(out["task_reasons"])))
+    md.append("\n")
     for x in items:
         md.append("[%.2f - %.2f] %s\n\n" % (x["s"], x["e"], x["t"]))
     write_pair(a.out, out, md_path, md)

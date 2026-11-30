@@ -28,6 +28,7 @@ import sys
 import tempfile
 import threading
 import time
+import wave
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -182,8 +183,77 @@ def _segment_bytes(seg, opts, headers):
     return data
 
 
+# ------------------------------------------------------ timeline helpers ---
+def _map_key(seg):
+    """Identity of the EXT-X-MAP that applies to a segment (None for TS)."""
+    mp = seg.get("map") or {}
+    url = mp.get("url")
+    if not url:
+        return None
+    rng = mp.get("range")
+    return (url, tuple(rng) if rng else None)
+
+
+def _merge_intervals(intervals, eps=1e-3):
+    """Sort + merge overlapping/touching [start, end) intervals."""
+    out = []
+    for s, e in sorted((float(s), float(e)) for s, e in intervals if float(e) - float(s) > eps):
+        if out and s <= out[-1][1] + eps:
+            out[-1][1] = max(out[-1][1], e)
+        else:
+            out.append([s, e])
+    return [[round(s, 3), round(e, 3)] for s, e in out]
+
+
+def _spans_text(spans, limit=4):
+    parts = ["%.1f-%.1f s" % (s, e) for s, e in list(spans)[:limit]]
+    if len(spans) > limit:
+        parts.append("等 %d 段" % len(spans))
+    return "、".join(parts)
+
+
+def _complement_intervals(covered, start, end, eps=1e-3):
+    """Parts of [start, end) not covered by any decoded interval."""
+    out = []
+    t = float(start)
+    for s, e in _merge_intervals(covered):
+        s, e = max(float(start), s), min(float(end), e)
+        if e <= t + eps:
+            continue
+        if s > t + eps:
+            out.append([round(t, 3), round(s, 3)])
+        t = max(t, e)
+    if float(end) > t + eps:
+        out.append([round(t, 3), round(float(end), 3)])
+    return out
+
 # ------------------------------------------------------------ hls window ---
+def _fetch_maps(segs, opts, headers):
+    """Fetch every distinct EXT-X-MAP once. Returns (bytes, errors) by key."""
+    keys = []
+    for seg in segs:
+        key = _map_key(seg)
+        if key and key not in keys:
+            keys.append(key)
+    data, errors = {}, {}
+    for key in keys:
+        url, rng = key
+        try:
+            data[key] = _get_bytes(url, opts, headers, byte_range=rng)
+        except StreamError as exc:
+            errors[key] = str(exc)
+    return data, errors
+
+
 def _hls_window(parsed, start, end, opts, headers, tmpdir):
+    """Download the segments of [start, end) and group them into decodable runs.
+
+    A run is one contiguous stretch of successfully downloaded segments. It is
+    broken by a missing segment, an EXT-X-DISCONTINUITY, a changed EXT-X-MAP or
+    a hole in the playlist timeline. The caller must decode every run on its
+    own and place it at its playlist start: concatenating the readable pieces
+    into one file saves a warning but silently compresses the timeline.
+    """
     window = hls.segments_in_window(parsed, start, end)
     segs = window["segments"]
     if not segs:
@@ -192,14 +262,12 @@ def _hls_window(parsed, start, end, opts, headers, tmpdir):
     if len(segs) > MAX_WINDOW_SEGMENTS:
         raise StreamError("窗口包含 %d 个分片，超过单次上限 %d；请缩小时间段"
                           % (len(segs), MAX_WINDOW_SEGMENTS))
-    map_info = next((s.get("map") for s in segs
-                     if s.get("map") and s["map"].get("url")), None)
-    map_data = b""
-    if map_info:
-        map_data = _get_bytes(map_info["url"], opts, headers,
-                              byte_range=map_info.get("range"))
+    map_data, map_errors = _fetch_maps(segs, opts, headers)
 
     def load(seg):
+        key = _map_key(seg)
+        if key and key in map_errors:
+            return seg, None, "初始化分片不可用：%s" % map_errors[key]
         try:
             return seg, _segment_bytes(seg, opts, headers), None
         except StreamError as exc:
@@ -213,40 +281,79 @@ def _hls_window(parsed, start, end, opts, headers, tmpdir):
             results[idx] = (seg, data, err)
 
     good = [(seg, data) for seg, data, err in results if data is not None]
-    missing = [(seg["start"], seg["end"], err) for seg, data, err in results
-               if data is None]
+    missing = [{"start": seg["start"], "end": seg["end"], "seq": seg.get("seq"),
+                "error": err}
+               for seg, data, err in results if data is None]
     if not good:
-        first_err = missing[0][2] if missing else "未知错误"
+        first_err = missing[0]["error"] if missing else "未知错误"
         raise StreamError("窗口内分片全部下载失败：%s" % first_err)
-    if missing:
-        # Keep the readable parts, report the holes: dropping silently would
-        # produce a transcript that looks continuous but is not.
-        pass
-    suffix = ".mp4" if map_data else ".ts"
-    path = os.path.join(tmpdir, "hls_window" + suffix)
+
+    runs = []
+    cur = None
+    prev_end = None
+    for seg, data in good:
+        key = _map_key(seg)
+        if cur is not None:
+            gap = prev_end is None or seg["start"] > prev_end + 1e-6
+            if gap or seg.get("discontinuity") or key != cur["map_key"]:
+                cur = None
+        if cur is None:
+            cur = {"segments": [], "start": seg["start"], "end": seg["end"],
+                   "map_key": key,
+                   "discontinuity_before": bool(seg.get("discontinuity"))}
+            runs.append(cur)
+        cur["segments"].append((seg, data))
+        cur["end"] = seg["end"]
+        prev_end = seg["end"]
+
     total = 0
-    with open(path, "wb") as fh:
-        if map_data:
-            fh.write(map_data)
-            total += len(map_data)
-        for _seg, data in good:
-            fh.write(data)
-            total += len(data)
+    parts = []
+    for idx, run in enumerate(runs):
+        map_bytes = map_data.get(run["map_key"], b"") if run["map_key"] else b""
+        suffix = ".mp4" if map_bytes else ".ts"
+        path = os.path.join(tmpdir, "hls_part%02d%s" % (idx, suffix))
+        with open(path, "wb") as fh:
+            if map_bytes:
+                fh.write(map_bytes)
+            for _seg, data in run["segments"]:
+                fh.write(data)
+        size = os.path.getsize(path)
+        total += size
         if total > MAX_WINDOW_BYTES:
-            raise StreamError("窗口体积超过 %d MB 上限" % (MAX_WINDOW_BYTES // (1 << 20)))
+            raise StreamError("窗口体积超过 %d MB 上限"
+                              % (MAX_WINDOW_BYTES // (1 << 20)))
+        parts.append({"path": path, "start": run["start"], "end": run["end"],
+                      "segments": len(run["segments"]),
+                      "has_map": bool(map_bytes), "suffix": suffix,
+                      "bytes": size,
+                      "discontinuity_before": bool(run["discontinuity_before"])})
+
     warnings = []
+    missing_intervals = _merge_intervals([(m["start"], m["end"]) for m in missing])
     if missing:
-        lost = sum(b - a for a, b, _e in missing)
-        warnings.append("%d 个分片缺失（共 %.1f s），转录会跳读这些位置" %
-                        (len(missing), lost))
+        lost = sum(e - s for s, e in missing_intervals)
+        warnings.append("%d 个分片缺失（共 %.1f s）：%s；这些位置以静音占位，"
+                        "时间轴仍按原片对齐，该窗口不完整"
+                        % (len(missing), lost, _spans_text(missing_intervals)))
+    disc_positions = [s["start"] for s in segs if s.get("discontinuity")]
+    if disc_positions:
+        warnings.append("窗口跨越 %d 处 EXT-X-DISCONTINUITY（首个在 %.1f s）；"
+                        "已按段隔离解码，时间轴取自播放列表而非媒体 PTS"
+                        % (len(disc_positions), disc_positions[0]))
+    if len(map_data) > 1:
+        warnings.append("窗口内 EXT-X-MAP 变更 %d 次，已按初始化段隔离解码"
+                        % (len(map_data) - 1))
     return {
-        "path": path, "suffix": suffix,
+        "parts": parts,
         "covered_start": good[0][0]["start"],
         "covered_end": good[-1][0]["end"],
         "segments": len(good), "missing_segments": len(missing),
+        "missing": missing, "missing_intervals": missing_intervals,
         "bytes": total, "warnings": warnings,
         "has_map": bool(map_data),
-        "gap_note": ("缺失 %.1f-%.1f s" % (missing[0][0], missing[0][1])) if missing else None,
+        "discontinuity_crossed": bool(disc_positions),
+        "gap_note": ("缺失 %.1f-%.1f s" % (missing[0]["start"], missing[0]["end"]))
+                    if missing else None,
     }
 
 
@@ -296,6 +403,77 @@ def _decode_to_wav(source, out_wav, opts, start=0.0, duration=None,
     _run_ffmpeg(cmd, min(budget, 1800))
     if not os.path.isfile(out_wav) or os.path.getsize(out_wav) <= 44:
         raise StreamError("ffmpeg 没有产出有效 WAV")
+
+
+def _decode_parts_to_window(parts, start, end, opts, tmpdir, out_wav):
+    """Decode each contiguous run and lay it back onto the requested timeline.
+
+    Parts are decoded one by one (each run starts its own PTS/discontinuity/map
+    domain) and copied into a silent buffer at its playlist position. A run that
+    fails to decode leaves silence at its place instead of pulling the following
+    audio earlier; every written interval is reported so the caller can mark the
+    window incomplete and unreliable.
+    """
+    want = max(0.0, float(end) - float(start))
+    total_frames = int(round(want * AUDIO_RATE))
+    buf = bytearray(total_frames * 2)
+    decoded, problems, issues = [], [], []
+    for idx, part in enumerate(parts):
+        ov_s = max(float(start), float(part["start"]))
+        ov_e = min(float(end), float(part["end"]))
+        if ov_e - ov_s <= 0.01:
+            continue
+        part_wav = os.path.join(tmpdir, "hls_dec%02d.wav" % idx)
+        expect = int(round((ov_e - ov_s) * AUDIO_RATE))
+        trim = max(0.0, ov_s - float(part["start"]))
+        try:
+            _decode_to_wav(part["path"], part_wav, opts, start=trim,
+                           duration=ov_e - ov_s, seek_after_input=True)
+            with wave.open(part_wav, "rb") as wf:
+                channels = wf.getnchannels()
+                width = wf.getsampwidth()
+                rate = wf.getframerate()
+                pcm = wf.readframes(wf.getnframes())
+        except Exception as exc:  # noqa: BLE001 - report one run, keep others
+            problems.append({"start": round(ov_s, 3), "end": round(ov_e, 3),
+                             "error": base.redact(str(exc), 160)})
+            continue
+        if (channels, width, rate) != (AUDIO_CHANNELS, 2, AUDIO_RATE):
+            problems.append({"start": round(ov_s, 3), "end": round(ov_e, 3),
+                             "error": "解码结果不是 16 kHz 单声道 16 bit："
+                                      "%d ch/%d bit/%d Hz"
+                                      % (channels, width * 8, rate)})
+            continue
+        frames = len(pcm) // 2
+        if abs(frames - expect) > AUDIO_RATE * 0.25:
+            issues.append("%.1f-%.1f s 解码出 %.2f s，期望 %.2f s"
+                          % (ov_s, ov_e, frames / float(AUDIO_RATE),
+                             expect / float(AUDIO_RATE)))
+        keep = min(frames, expect)
+        dest_frame = max(0, int(round((ov_s - float(start)) * AUDIO_RATE)))
+        keep = min(keep, max(0, total_frames - dest_frame))
+        if keep <= 0:
+            continue
+        dest = dest_frame * 2
+        buf[dest:dest + keep * 2] = pcm[:keep * 2]
+        wrote_start = float(start) + dest_frame / float(AUDIO_RATE)
+        wrote_end = float(start) + (dest_frame + keep) / float(AUDIO_RATE)
+        # Encoder delay / rounding can shave a few milliseconds off an edge;
+        # that is not a hole. Snap to the requested overlap when it is tiny.
+        if ov_s - wrote_start <= 0.1:
+            wrote_start = ov_s
+        if ov_e - wrote_end <= 0.1:
+            wrote_end = ov_e
+        decoded.append([round(wrote_start, 3), round(wrote_end, 3)])
+    if not decoded:
+        detail = problems[0]["error"] if problems else "没有可解码的连续区间"
+        raise StreamError("窗口内音频无法解码：%s" % detail)
+    with wave.open(out_wav, "wb") as wf:
+        wf.setnchannels(AUDIO_CHANNELS)
+        wf.setsampwidth(2)
+        wf.setframerate(AUDIO_RATE)
+        wf.writeframes(bytes(buf))
+    return decoded, problems, issues
 
 
 def _ffmpeg_http_audio(url, headers, start, end, out_wav, opts, tmpdir):
@@ -401,20 +579,56 @@ def fetch_audio(info, start=0.0, end=None, out_wav=None, opts=None):
             parsed, used_url, headers = media_playlist(info, o, want="audio")
             window = _hls_window(parsed, start, end, o, headers, tmpdir)
             warnings.extend(window["warnings"])
-            offset = max(0.0, start - window["covered_start"])
             part = os.path.join(tmpdir, "hls.wav")
-            # Decode exactly [start, end): the window may be wider because
-            # segments are atomic, but the WAV (and therefore every ASR
-            # timestamp) must line up with the requested span.
-            want = end - start
-            _decode_to_wav(window["path"], part, o, start=offset,
-                           duration=want, seek_after_input=True)
-            result.update(covered_start=start, covered_end=start + want,
+            # Decode each contiguous run separately and place it back on the
+            # playlist timeline; holes stay silent. Concatenating the readable
+            # segments and claiming one offset is what silently moved every
+            # later sentence earlier after a failed middle segment.
+            decoded, problems, issue_list = _decode_parts_to_window(
+                window["parts"], start, end, o, tmpdir, part)
+            for prob in problems:
+                warnings.append("连续区间 %.1f-%.1f s 解码失败：%s"
+                                % (prob["start"], prob["end"], prob["error"]))
+            audio_intervals = _merge_intervals(decoded)
+            missing_intervals = _complement_intervals(decoded, start, end)
+            audio_seconds = round(sum(e - s for s, e in audio_intervals), 3)
+            issues = list(issue_list)
+            if problems:
+                issues.append("%d 个连续区间解码失败" % len(problems))
+            timeline = {
+                "placement": "playlist",
+                "reliable": not issues,
+                "incomplete": bool(missing_intervals),
+                "requested": [round(start, 3), round(end, 3)],
+                "missing_intervals": missing_intervals,
+                "audio_intervals": audio_intervals,
+                "audio_seconds": audio_seconds,
+                "missing_segments": window["missing_segments"],
+                "discontinuity_crossed": window["discontinuity_crossed"],
+                "issues": issues,
+            }
+            result.update(covered_start=start, covered_end=end,
                           segments=window["segments"],
                           missing_segments=window["missing_segments"],
+                          missing_intervals=missing_intervals,
+                          incomplete=bool(missing_intervals),
+                          audio_intervals=audio_intervals,
+                          audio_seconds=audio_seconds,
+                          window_seconds=round(end - start, 3),
+                          timeline=timeline,
+                          missing_fragments=window["missing"][:100],
+                          missing_fragments_truncated=
+                          window["missing_segments"] > 100,
                           bytes=window["bytes"], playlist_url=used_url,
                           segment_start=window["covered_start"],
                           segment_end=window["covered_end"])
+            if missing_intervals:
+                warnings.append("窗口不完整：%.1f s 以静音占位（缺失 %s），"
+                                "时间轴仍按原片对齐"
+                                % (round(end - start - audio_seconds, 3),
+                                   _spans_text(missing_intervals)))
+            if not timeline["reliable"]:
+                warnings.append("时间轴不可靠：%s" % "；".join(issues))
         elif route == "http":
             entry = _direct_entry(info, "audio") or {
                 "url": (info.get("playlist") or {}).get("url"), "http_headers": {}}
@@ -448,6 +662,18 @@ def fetch_audio(info, start=0.0, end=None, out_wav=None, opts=None):
             shutil.rmtree(tmpdir, ignore_errors=True)
         else:
             warnings.append("临时目录保留：%s" % tmpdir)
+    result.setdefault("incomplete", False)
+    result.setdefault("missing_intervals", [])
+    result.setdefault("timeline", {
+        "placement": result.get("method") or "unknown",
+        "reliable": True,
+        "incomplete": False,
+        "requested": [round(start, 3), round(end, 3)],
+        "missing_intervals": [],
+        "audio_intervals": [[round(start, 3), round(end, 3)]],
+        "audio_seconds": round(end - start, 3),
+        "issues": [],
+    })
     result["wav"] = os.path.abspath(out_wav)
     result["bytes"] = os.path.getsize(out_wav)
     result["elapsed"] = round(time.time() - started, 2)
@@ -509,13 +735,27 @@ def fetch_frame(info, ts, out_jpg, opts=None, width=960):
         elif route == "hls":
             parsed, used_url, headers = media_playlist(info, o, want="video")
             window = _hls_window(parsed, ts, ts + 1.0, o, headers, tmpdir)
-            offset = max(0.0, ts - window["covered_start"])
-            _write_jpg(window["path"], out_jpg, o, ts_offset=offset, width=width,
-                       seek_after_input=True)
-            result.update(segment_start=window["covered_start"],
-                          segment_count=window["segments"],
-                          missing_segments=window["missing_segments"])
             warnings.extend(window["warnings"])
+            part = next((p for p in window["parts"]
+                         if p["start"] - 1e-6 <= ts < p["end"]), None)
+            if part is None:
+                # Never cut a neighbouring run and pretend it is this moment.
+                raise StreamError(
+                    "时间点 %.2f s 所在分片下载失败，无法可靠抽帧"
+                    "（缺失 %s；不取相邻分片画面冒充）"
+                    % (ts, _spans_text(window["missing_intervals"])))
+            _write_jpg(part["path"], out_jpg, o,
+                       ts_offset=ts - part["start"], width=width,
+                       seek_after_input=True)
+            result.update(segment_start=part["start"],
+                          segment_end=part["end"],
+                          segment_count=part["segments"],
+                          missing_segments=window["missing_segments"],
+                          missing_intervals=window["missing_intervals"])
+            if window["missing_intervals"]:
+                warnings.append("窗口含缺失分片（%s），本次取帧来自 %.1f s 所在分片"
+                                % (_spans_text(window["missing_intervals"]),
+                                   part["start"]))
         else:
             entry = None
             if route == "http":

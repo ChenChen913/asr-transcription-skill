@@ -433,6 +433,36 @@ def check(path, gap_limit, tail_limit):
                    % (worst[1], worst[0], len(loops),
                       sum(r for _, r in loops)))
 
+    # Streaming producers (scripts/online_transcribe.py -> media_stream.py)
+    # record which stretches of audio they actually fetched. A window with
+    # failed segments pads silence so later timestamps stay on the original
+    # timeline - correct placement, but the transcript has holes and must be
+    # reviewed instead of reported clean.
+    timeline = d.get("timeline") if isinstance(d.get("timeline"), dict) else {}
+    raw_missing = d.get("missing_intervals") or timeline.get("missing_intervals") or []
+    missing = []
+    if isinstance(raw_missing, list):
+        for item in raw_missing:
+            if (isinstance(item, (list, tuple)) and len(item) == 2
+                    and is_finite_number(item[0]) and is_finite_number(item[1])
+                    and float(item[1]) > float(item[0])):
+                missing.append((float(item[0]), float(item[1])))
+    missing_s = round(sum(b - a for a, b in missing), 2)
+    incomplete = bool(d.get("incomplete") or timeline.get("incomplete") or missing)
+    unreliable = timeline.get("reliable") is False
+    if incomplete:
+        red.append("AUDIO WINDOW INCOMPLETE: %.2fs missing in %d interval(s)%s"
+                   " - silence was padded to keep timestamps, those stretches"
+                   " have no transcript"
+                   % (missing_s, len(missing),
+                      (" (" + ", ".join("%.1f-%.1fs" % x for x in missing[:4]) + ")")
+                      if missing else ""))
+    if unreliable:
+        why = "; ".join(str(x) for x in (timeline.get("issues") or [])[:3])
+        red.append("TIMELINE UNRELIABLE: %s - timestamps of this file are not"
+                   " trustworthy"
+                   % (why or "decoded audio does not match the requested window"))
+
     status = "ERROR" if errors else ("REVIEW" if red else "OK")
     if no_ts:
         note = NO_TS_NOTE
@@ -457,6 +487,9 @@ def check(path, gap_limit, tail_limit):
         "tail_gap_s": round(tail_gap, 2) if time_ok and not no_ts else None,
         "tail_overrun_s": round(overrun, 2) if time_ok and not no_ts else None,
         "has_timestamps": ts_ok and not no_ts,
+        "incomplete": incomplete,
+        "missing_audio_s": missing_s,
+        "timeline_reliable": (None if not timeline else (not unreliable)),
         "note": note,
         "thresholds": {"gap_gt": gap_limit, "overrun_gt": OVERRUN_LIMIT,
                        "tail_gap_gt": tail_limit, "overlap_gt": OVERLAP_EPS,

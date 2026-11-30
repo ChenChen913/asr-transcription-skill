@@ -205,6 +205,22 @@ CASES = [
      {"duration": 60, "timestamps": True, "engine": "ocr",
       "segments": [seg(0, 30, "前进前进前进" * 5), seg(30, 59.5, "后面一句。")]},
      0, "OK", [], ["REPEAT LOOP"]),
+
+    # ---- P0: online window timeline state must reach QC, not stay in the log --
+    # A gap inside the requested window is filled with silence so timestamps
+    # stay absolute; that stretch has no transcript and must be REVIEW.
+    ("timeline_incomplete", "silence-padded window gap must be REVIEW, not OK",
+     dict(normal_doc(), timeline={"reliable": True, "incomplete": True,
+                                  "missing_intervals": [[10.0, 15.0]]}),
+     1, "REVIEW", ["AUDIO WINDOW INCOMPLETE"], []),
+    ("timeline_unreliable", "decoded audio shorter than the request is REVIEW",
+     dict(normal_doc(), timeline={"reliable": False,
+                                  "issues": ["decoded 8.90s vs 10.00s requested"]}),
+     1, "REVIEW", ["TIMELINE UNRELIABLE"], []),
+    ("timeline_complete", "a complete, reliable timeline must stay OK",
+     dict(normal_doc(), timeline={"reliable": True, "incomplete": False,
+                                  "missing_intervals": []}),
+     0, "OK", [], ["AUDIO WINDOW INCOMPLETE", "TIMELINE UNRELIABLE"]),
 ]
 
 

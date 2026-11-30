@@ -49,7 +49,9 @@ from difflib import SequenceMatcher
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 # Output contract (atomic pair, "json implies md") is shared with the other
 # producers on purpose: one schema, one set of invariants, three sources.
-from extract_subs import is_done, punct_per_100, sort_and_measure, write_pair
+from extract_subs import (FULL_TEXT_COVERAGE, is_done, punct_per_100,
+                          sort_and_measure, write_pair)
+import task_status as tasks
 
 try:
     import numpy as np
@@ -798,6 +800,22 @@ def read_video(path, engine, cfg, progress=None):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def judge_task(segs, coverage, low_coverage=False):
+    """OCR reads only some frames: say when the result is a partial script."""
+    if not segs:
+        return tasks.normalize("failed", ["band found but nothing readable inside it"])
+    reasons = []
+    if low_coverage:
+        reasons.append("sampled too few frames (--max-frames/--fps); "
+                       "on-screen text may be missing")
+    if coverage is not None and coverage < FULL_TEXT_COVERAGE:
+        reasons.append("OCR text covers %.0f%% of the duration; it is not a full script"
+                       % (coverage * 100.0))
+    if reasons:
+        return tasks.normalize("partial", reasons)
+    return tasks.normalize("completed")
+
+
 def process_one(path, engine, opts):
     rec = {"src": path, "status": "failed", "reason": "", "segments": 0,
            "chars": 0, "band": None, "out_json": ""}
@@ -874,6 +892,8 @@ def process_one(path, engine, opts):
         "timestamps": True, "segments": segs, "text": body, "chars": len(body),
         "stats": stats, "error": None,
     }
+    data.update(judge_task(segs, stats.get("coverage"),
+                           got.get("low_coverage", False)))
     os.makedirs(os.path.dirname(os.path.abspath(out_json)), exist_ok=True)
     write_pair(out_json, data, out_md, build_md(key, meta, segs, stats))
     rec.update({"status": "ok", "segments": len(segs), "chars": len(body),

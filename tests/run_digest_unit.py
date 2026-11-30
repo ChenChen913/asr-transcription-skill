@@ -213,6 +213,85 @@ def test_summary():
     check("speech" in built and built["speech"], "speech summary present")
 
 
+def test_summary_quality():
+    # A repeated line must not fill the summary (frequency scoring used to let
+    # it boost itself); near-duplicates are collapsed and counted.
+    body = ("\u6210\u90fd\u7684\u65ad\u9a6c\u7ebf\u6709\u4e09\u5341\u56db\u7c73\u3002"
+            "\u7eff\u706f\u53ea\u6709\u5341\u4e8c\u79d2\u3002"
+            "\u8001\u5e74\u4eba\u7684\u51fa\u884c\u9700\u8981\u66f4\u591a\u65f6\u95f4\u3002"
+            "\u57ce\u5e02\u89c4\u5212\u8981\u8003\u8651\u8001\u5e74\u4eba\u3002"
+            "\u65b0\u95fb\u5468\u520a\u672c\u5468\u5173\u6ce8\u517b\u8001\u95ee\u9898\u3002"
+            "\u519c\u6751\u98df\u5802\u7684\u83dc\u8c31\u8d34\u5728\u5899\u4e0a\u3002"
+            "\u767d\u5ca9\u677e\u5728\u6f14\u64ad\u5ba4\u5f00\u573a\u3002"
+            "\u8282\u76ee\u7ec4\u8d70\u8bbf\u4e86\u4e09\u4e2a\u7701\u4efd\u3002"
+            "\u53d7\u8bbf\u8005\u8bb2\u8ff0\u4e86\u65e5\u5e38\u56f0\u96be\u3002"
+            "\u4e0b\u5468\u8282\u76ee\u5c06\u7ee7\u7eed\u8ffd\u8e2a\u3002")
+    ad = "\u5e7f\u544a\u5185\u5bb9\u5341\u5206\u91cd\u8981\u3002"
+    summ = vd.extractive_summary(body + ad * 20, max_chars=600, max_sentences=6)
+    eq(len(set(summ["sentences"])), len(summ["sentences"]),
+       "summary contains no repeated sentence")
+    check(summ["coverage"]["duplicates_dropped"] > 0,
+          "duplicate sentences are counted")
+    check(summ["text"].count("\u5e7f\u544a\u5185\u5bb9") <= 1,
+          "repeated promo line quoted at most once")
+
+    # With a real segment timeline the picks carry original seconds and spread
+    # over the whole video instead of only its opening.
+    seg_texts = ["\u57ce\u5e02\u91cc\u7684\u65ad\u9a6c\u7ebf\u9700\u8981\u66f4\u5bbd\u3002",
+                 "\u8001\u5e74\u4eba\u8fc7\u8857\u53ea\u6709\u5341\u4e8c\u79d2\u3002",
+                 "\u519c\u6751\u98df\u5802\u4e00\u5468\u83dc\u8c31\u5f20\u8d34\u3002",
+                 "\u767d\u5ca9\u677e\u4ecb\u7ecd\u672c\u5468\u89c6\u70b9\u3002",
+                 "\u8282\u76ee\u7ec4\u8d70\u8bbf\u4e09\u4e2a\u7701\u4efd\u3002",
+                 "\u53d7\u8bbf\u8005\u8bb2\u8ff0\u65e5\u5e38\u56f0\u96be\u3002",
+                 "\u5730\u65b9\u8d22\u653f\u8865\u8d34\u517b\u8001\u670d\u52a1\u3002",
+                 "\u4e0b\u5468\u7ee7\u7eed\u8ffd\u8e2a\u8fd9\u4e2a\u8bdd\u9898\u3002"]
+    segs = [{"s": i * 5.0, "e": (i + 1) * 5.0, "t": t}
+            for i, t in enumerate(seg_texts)]
+    joined = "".join(s["t"] for s in segs)
+    timed = vd.extractive_summary(joined, max_sentences=3, segs=segs)
+    eq(timed["coverage"]["time_mapped"], True, "segment timeline is mapped")
+    eq(timed["coverage"]["first_s"], 0.0, "coverage starts at the first segment")
+    eq(timed["coverage"]["last_s"], 40.0, "coverage spans the whole timeline")
+    check(all(p["s"] is not None and p["e"] is not None
+              for p in timed["picked"]), "every pick carries original seconds")
+    starts = [p["s"] for p in timed["picked"]]
+    eq(starts, sorted(starts), "picks keep original order")
+    check(max(starts) >= 25.0, "picks reach the later part of the video")
+
+    # Text that does not match the segment texts gets no invented timestamps.
+    other = "\u8fd9\u662f\u53e6\u4e00\u4efd\u6587\u5b57\u7a3f\u3002"
+    mismatch = vd.extractive_summary(other * 3, segs=segs)
+    eq(mismatch["coverage"]["time_mapped"], False,
+       "mismatched text is not given timestamps")
+    eq(mismatch["picked"][0]["s"], None, "no fabricated start time")
+
+    # A single sentence longer than the budget is cut, not allowed to overrun.
+    long_text = "\u8fd9\u662f\u4e00\u53e5\u975e\u5e38\u957f\u7684\u53e5\u5b50" * 20 + "\u3002"
+    cut = vd.extractive_summary(long_text, max_chars=50, max_sentences=6)
+    check(len(cut["text"]) <= 50, "long sentence stays inside max_chars")
+    eq(cut["coverage"]["truncated"], 1, "truncation is reported")
+    check(cut["text"].endswith("\u2026"), "truncation is marked with ellipsis")
+
+    # Provenance is labelled, and a combined summary identical to the speech
+    # summary says so instead of being printed twice.
+    speech_text = ("\u5f55\u97f3\u7a3f\u7b2c\u4e00\u53e5\u5df2\u7ecf\u8db3\u591f\u957f\u4e86\u3002"
+                   "\u5f55\u97f3\u7a3f\u7b2c\u4e8c\u53e5\u4e5f\u8db3\u591f\u957f\u3002")
+    built = vd.build_summary(speech_text, "", speech_text, {"count": 0},
+                             primary_kind="asr")
+    eq(built["speech"]["source"], "asr", "speech summary is labelled asr")
+    eq(built["combined"]["duplicate_of"], "speech",
+       "combined summary marks the speech duplicate")
+    check("speech" in [s["block"] for s in built["combined"]["sources"]],
+          "combined summary lists its sources")
+    official_text = ("\u5b98\u65b9\u7a3f\u7b2c\u4e00\u53e5\u8db3\u591f\u957f\u4e86\u3002"
+                     "\u5b98\u65b9\u7a3f\u7b2c\u4e8c\u53e5\u4e5f\u8db3\u591f\u957f\u3002")
+    both = vd.build_summary(speech_text, official_text, speech_text,
+                            {"count": 0}, primary_kind="asr")
+    eq(both["official"]["source"], "official", "official summary is labelled")
+    eq(both["combined"]["duplicate_of"], "speech",
+       "combined summary stays tied to the displayed text")
+
+
 def test_platform_subtitle():
     args = SimpleNamespace(subtitle_lang="zh", allow_auto_captions=False)
     opts = registry.merge_opts({})
@@ -390,6 +469,8 @@ def test_build_digest(tmpdir):
     text = "".join(lines)
     check("# t" in text, "markdown has tag heading")
     check("\u8bed\u97f3\u6458\u8981" in text, "markdown has speech summary section")
+    check("\u4e0d\u91cd\u590d\u5217\u51fa" in text,
+          "markdown does not repeat an identical combined summary")
     check("\u753b\u9762\u6458\u8981\u4e0d\u53ef\u7528" in text,
           "markdown says frame understanding is unavailable")
     check("f_0013" in text or "index.json" in text, "markdown references frames")
@@ -402,6 +483,7 @@ def main():
         test_pick_subtitle()
         test_assess_text()
         test_summary()
+        test_summary_quality()
         test_platform_subtitle()
         test_local_and_user_text(tmpdir)
         test_resolve_text_source()

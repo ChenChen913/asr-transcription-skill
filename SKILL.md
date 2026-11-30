@@ -43,7 +43,7 @@ agent_created: true
 
 | 类别 | 含义 | 对应环节 |
 |---|---|---|
-| **已自动化** | 脚本直接产出结果 | `check_env.py` 自检、`extract_subs.py` 抽字幕轨、`ocr_subs.py` 画面 OCR、`transcribe.py` 转写、`batch_transcribe.py` 批量转写、`merge_sources.py` 听看互校、`qc_check.py` 质检、`probe_media.py` 平台解析、`media_stream.py` 按窗口取流、`frame_grab.py` 抽帧、`online_transcribe.py` 在线按需转写、`video_digest.py` 文字稿+抽帧+摘要、各 `tests/` 套件 |
+| **已自动化** | 脚本直接产出结果 | `check_env.py` 自检、`extract_subs.py` 抽字幕轨、`ocr_subs.py` 画面 OCR、`transcribe.py` 转写、`batch_transcribe.py` 批量转写、`merge_sources.py` 听看互校、`qc_check.py` 质检、`probe_media.py` 平台解析、`media_stream.py` 按窗口取流、`frame_grab.py` 抽帧、`online_transcribe.py` 在线按需转写、`video_digest.py` 文字稿+抽帧+摘要、`to_subtitle.py` 字幕导出（SRT/VTT）、`task_status.py` 任务状态判定、各 `tests/` 套件 |
 | **Agent 工作流** | Skill 指导 Agent 调命令、判读结果、组织复核 | 抽音频、异源方案对照、精编留痕；判断该走「先查稿」还是「直接听写」、向用户要 Cookie/官方稿、核对平台状态 |
 | **手动** | 必须人工判断 | 首末段回听、**判定互校分歧里谁对**、建术语表、提供标准答案、商用许可核对；DRM/付费内容的合法性判断、平台登录授权、外部官方稿与视频是否真的对应 |
 
@@ -65,6 +65,7 @@ agent_created: true
 | 5 | 对齐全片：有"看"的产物就跑 `scripts/merge_sources.py`，只把分歧段交给人工 | 脚本 + 人工 | `references/02-workflow.md` §2.2 |
 | 6 | 执行「转完必做三查」与质检（`scripts/qc_check.py`） | 脚本 + 人工 | `references/04-quality.md` |
 | 7 | 精编：术语表、标点、数字规整；留痕并复核许可证 | 人工 | `references/05-vocabulary.md`、`references/09-attribution.md` |
+| 8 | 要字幕文件就用 `scripts/to_subtitle.py` 从已有 JSON 导出 SRT / VTT（不重跑 ASR、不改原 JSON） | 脚本 | `scripts/to_subtitle.py`、`README.md`「任务状态与字幕导出」 |
 
 ### B. 在线视频链接（先解析，再决定花多少成本）
 
@@ -119,6 +120,8 @@ agent_created: true
 | 质检报了 ERROR / RED，想知道区别和阈值 | `references/04-quality.md`、`scripts/qc_check.py` |
 | 我的环境算不算已验证、依赖版本要求 | `README.md`「已知限制」、`references/06-environment.md` |
 | 直接抄命令 | `references/10-commands.md` |
+| 想要 SRT / VTT 字幕，或想确认这次任务到底算不算完成 | `scripts/to_subtitle.py`、`scripts/task_status.py`、`README.md`「任务状态与字幕导出」 |
+| 在线转写漏了窗口 / 时间轴可疑，怎么判断能不能用 | `references/12-online-video.md`、`scripts/online_transcribe.py`（`task_status`、`timeline`） |
 | 想理解本地与在线能力怎么拼成一套 | `docs/融合架构.md` |
 | 阅读未拆分的完整原文 | `docs/转写经验_通用版.md` |
 
@@ -148,6 +151,7 @@ agent_created: true
 - 关闭 `initial_prompt` 会让标点密度几乎归零，不要关；输出只有**段级**起止时间（`s/e/t`），没有词级 `words`，`transcribe.py` 因此不开放 `--word-timestamps`。
 - `qc_check.py` 分两级：**ERROR** = 确定的数据/格式错误（含 `NaN`/`Infinity` 等非有限数值，必须修输入），**RED/REVIEW** = 需人工复核的风险信号（不等于判错）。时间戳**能解析不等于时间轴有效**：负起点 / `end < start` / 乱序会让三个时间指标置 `null`、`has_timestamps=false`，文本指标保留。两者在文本与 `--json` 模式都返回退出码 1；阈值严格大于（`gap > 8.00 s`、`overrun > 0.50 s`），等于阈值不触发。
 - 在线转写 JSON 的 `duration` 是**绝对时间轴末尾**，另有 `window` 块；`qc_check.py` 据此按窗口算密度、< 60 s 跳过密度告警。旧 JSON 无 `window` 时行为不变。
+- **任务状态统一为 `task_status` 四态**（`completed` / `partial` / `needs_review` / `failed`，另有 `task_reasons`）：写 MD、退出码 0 都不等于 `completed`；`partial` = 已知覆盖不足（缺窗口 / 字幕只覆盖部分 / 批量部分失败），`needs_review` = 有信号提示可能出错（时间轴不可靠、QC REVIEW、来源待裁决），`failed` = 没有可用产物。原 `status` / `qc.status` 键与词表不动。
 - 四个数字指标全过也不能替代三查；RED 只说明「去看一眼」。
 
 ## 可执行脚本
@@ -158,12 +162,14 @@ agent_created: true
 - `scripts/transcribe.py`：**真正执行转写**，输出统一 JSON + 带时间戳 MD（两份各写 `.tmp` 后原子改名，先 MD 后 JSON，所以「有 JSON ⇒ 有 MD」）；仅当错误确属 GPU/CUDA 时才回退 CPU（模型坏、音频坏直接报错，`--no-fallback` 可禁用回退）；产物可直接喂给 qc_check。读输出里的 `device` 字段判断实际用的设备，别只看命令行入参。
 - `scripts/check_env.py`：只读环境自检，输出版本、显卡、CUDA DLL 文件、磁盘、模型目录状态。
 - `scripts/batch_transcribe.py`：多目录/多模式**串行**批处理，跳过已完成、失败隔离，每文件产出与单跑同 schema 的 JSON + MD，汇总写 `_batch/summary.json`；退出码 0/1/2。**不做并发、队列、重试调度**——状态就是那些输出产物本身。「已完成」要求 JSON + MD **两份都完整**；`--force` 也把两份一起挪成 `.prev`。视频可以直接丢进去：非 WAV 先用 ffmpeg 解到 `_batch/audio/`（重跑复用，`--force` 重抽），缺 ffmpeg 时在开跑前退出 2。解码先写 `.part-<pid>.wav`，用 `wave` 校验声道/采样率/位宽/末尾可读后才原子替换；失败或超时清理临时文件，残缺缓存会触发重解码。备份任一产物失败会回滚已移走的那份并让当前任务失败，不静默继续。
-- `scripts/qc_check.py`：输入校验（ERROR）+ 四项粗筛 + 三查硬规则（RED/REVIEW）；另查**解码器复读**（同一短语刷满一个 30 秒窗口，长片配乐段会出现，关 VAD 也救不回），报出时间戳与字数；无真实时间戳或时间戳无效时时间类指标为 `null` 并标 N/A，duration 无效时明确报「无法检查」；`--json` 始终是严格 JSON。**新增窗口感知**：JSON 有 `window` 时密度按窗口长度、短窗口跳过密度告警。
+- `scripts/qc_check.py`：输入校验（ERROR）+ 四项粗筛 + 三查硬规则（RED/REVIEW）；另查**解码器复读**（同一短语刷满一个 30 秒窗口，长片配乐段会出现，关 VAD 也救不回），报出时间戳与字数；无真实时间戳或时间戳无效时时间类指标为 `null` 并标 N/A，duration 无效时明确报「无法检查」；`--json` 始终是严格 JSON。窗口感知：JSON 有 `window` 时密度按窗口长度、短窗口跳过密度告警；JSON 带 `timeline` 时，`incomplete` 报 `AUDIO WINDOW INCOMPLETE`、`reliable=false` 报 `TIMELINE UNRELIABLE` 两条 RED。
 - `scripts/probe_media.py`：**只解析不下载**。打印平台、标题、时长、格式/清晰度、音频流、字幕轨、登录要求、`status`；`--json` 导出、`--all` 看所有候选适配器、`--list-platforms` 看平台目录。适配器按「央视频 > 央视网 > 直链 > yt-dlp > 本地」分派，失败按 needs-cookie / unsupported / error 分类并给中文提示。
-- `scripts/media_stream.py`：**按窗口取用媒体**。`--list` 列流与分片；`--audio out.wav --start 60 --end 80` 只取这段音频（16 kHz 单声道）；HLS 按分片取、AES-128 解密、`EXT-X-MAP`/`BYTERANGE`/`DISCONTINUITY` 处理、缺失分片保留可读部分并 warning；单窗口上限 1800 s / 600 分片 / 512 MB；DRM 明确拒绝。
+- `scripts/media_stream.py`：**按窗口取用媒体**。`--list` 列流与分片；`--audio out.wav --start 60 --end 80` 只取这段音频（16 kHz 单声道）；HLS 按分片取、AES-128 解密、`EXT-X-MAP`/`BYTERANGE`/`DISCONTINUITY` 处理；**缺失分片不再把后面的音频前移**——按连续成功区间分别解码、缺失处补静音，返回 `timeline`（`reliable` / `incomplete` / `missing_intervals` / `audio_intervals` / `audio_seconds`）与 `missing_fragments`；抽帧时目标时刻所在分片缺失直接报错，不拿相邻分片冒充。单窗口上限 1800 s / 600 分片 / 512 MB；DRM 明确拒绝。
 - `scripts/frame_grab.py`：**抽帧**。`--at 65,1:30` / `--interval` / `--count` / `--scene` 四种模式；HLS 一帧只下一个分片、直链走 Range、本地免费；RGB 指纹去重、唯一文件名、数量上限（默认 120，硬上限 500）、`index.json` 索引、`--reuse` 复用已抽帧。
-- `scripts/online_transcribe.py`：**在线/本地按需转写**。复用 `transcribe.py` 的模型加载、参数、GPU→CPU 回退与结果结构，**一次任务只建一次模型**；按窗口取音频、段级时间戳加偏移合并为绝对时间轴；单窗口失败记 `failed_windows` 不拖垮整批；输出与 transcribe 同 schema 的 JSON + MD，新增 `source` / `windows` / `window` / `failed_windows`；`--qc` 附带 QC 结果。
-- `scripts/video_digest.py`：**编排成品**。解析 → 文字来源（`--text-source auto/asr/subtitle/file`、`--official-text`、`--allow-auto-captions`）→ 覆盖率与时间轴校验（`assess_text`）→ 按需 ASR → 抽帧 → 抽取式摘要（语音 / 官方稿 / 综合，综合注明"仅文字"）→ QC → `digest.json` + `digest.md`；`--mode auto/transcript/frames/official`；无视觉模型时 `summary.visual.available=false` 并说明原因。退出码 0 / 2 参数或输入问题 / 3 无文字无画面 / 4 转写失败。
-- `tests/`：**十套离线回归，合计 1928 条断言**，零网络 / 零模型 / 零 GPU。`run_smoke.py` 40 类输入 × 文本/JSON 两种模式 1104 条（含复读循环与正常笑声区分）；`run_transcribe_unit.py` 回退决策、耗时口径、产物原子写入 43 条；`run_subs_unit.py` 字幕轨与外挂字幕解析（BOM/CRLF/GB18030/UTF-16/坐标后缀/纯数字正文）、选轨与语言拒绝、无 ffprobe 时外挂回落 79 条；`run_batch_unit.py` 键名/碰撞/跳过判据/摘要编码 + 假 `transcribe.py` 端到端 145 条；`run_ocr_unit.py` 文本清洗、物理行切分、双语取主语言、字幕带、固定文案剔除、cue 合并 106 条；`run_merge_unit.py` 中点对齐、相似度分级、数字/术语升级、时间偏移、跨文字判定 74 条；`run_adapters_unit.py` AES NIST 向量、MediaInfo、HTTP、HLS 解析、平台目录、yt-dlp 分类与脱敏 126 条；`run_stream_unit.py` 路由、窗口取音频/帧、缺失分片、上限与校验 78 条；`run_frames_unit.py` 时间解析、四种抽帧计划、去重、索引、复用 63 条；`run_digest_unit.py` 字幕解析、可信度评估、摘要、文字来源选择、QC 窗口回归 110 条。
+- `scripts/online_transcribe.py`：**在线/本地按需转写**。复用 `transcribe.py` 的模型加载、参数、GPU→CPU 回退与结果结构，**一次任务只建一次模型**；按窗口取音频、段级时间戳加偏移合并为绝对时间轴；单窗口失败记 `failed_windows` 不拖垮整批；输出与 transcribe 同 schema 的 JSON + MD，新增 `source` / `windows` / `window` / `failed_windows` / `timeline`（真实取到的音频区间、缺失区间、覆盖率）/ `task_status` / `task_reasons`；漏窗口、时间轴不可靠、覆盖率不足都会降级为 `partial` / `needs_review`，不再只写 `error: null`；`--qc` 附带 QC 结果。
+- `scripts/video_digest.py`：**编排成品**。解析 → 文字来源（`--text-source auto/asr/subtitle/file`、`--official-text`、`--allow-auto-captions`）→ 覆盖率与时间轴校验（`assess_text`）→ 按需 ASR → 抽帧 → 抽取式摘要（语音 / 官方稿 / 综合，综合注明"仅文字"）→ QC → `digest.json` + `digest.md`；`--mode auto/transcript/frames/official`；无视觉模型时 `summary.visual.available=false` 并说明原因。摘要会去重（不再把同一句广告重复选 6 次）、按时间桶覆盖全片而不是总选开头、逐句带原时间戳并标来源（`asr` / `official`）；综合摘要与语音摘要同源时不再重复渲染。输出带 `task_status` / `task_reasons`。退出码 0 / 2 参数或输入问题 / 3 无文字无画面 / 4 转写失败。
+- `scripts/to_subtitle.py`：**导出 SRT / VTT**。读一个或多个已有产物 JSON（transcribe / online_transcribe / extract_subs / ocr_subs / digest 都能吃），写 `<stem>.srt` / `<stem>.vtt`（或 `--out-dir`）；毫秒取整、小时不封顶、cue 内换行压成空格、VTT 转义 `& < >`；负值 / `NaN` / `end < start` / 乱序 / 空文本等坏段跳过并计数，不静默改写；不改源 JSON，目标已存在时默认不覆盖（`--force` 才覆盖）；退出码 0 干净 / 1 写出了文件但有跳过段或某个输入失败 / 2 一份都没写出来（含目标已存在且没加 `--force`）。
+- `scripts/task_status.py`：**共享任务状态模块**（不是 CLI）。`normalize` / `worst` / `combine` 三个函数把各脚本的局部信号汇总成 `task_status` 四态与 `task_reasons`，只升不降；被 transcribe / extract_subs / ocr_subs / online_transcribe / merge_sources / video_digest / batch_transcribe 使用。
+- `tests/`：**十三套离线回归，合计 2291 条断言**，零网络 / 零模型 / 零 GPU。`run_smoke.py` 43 类输入 × 文本/JSON 两种模式 1183 条（含复读循环与正常笑声区分、时间轴不完整/不可靠两条 RED）；`run_transcribe_unit.py` 回退决策、耗时口径、产物原子写入 43 条；`run_subs_unit.py` 字幕轨与外挂字幕解析（BOM/CRLF/GB18030/UTF-16/坐标后缀/纯数字正文）、选轨与语言拒绝、无 ffprobe 时外挂回落 79 条；`run_batch_unit.py` 键名/碰撞/跳过判据/摘要编码 + 假 `transcribe.py` 端到端 145 条；`run_ocr_unit.py` 文本清洗、物理行切分、双语取主语言、字幕带、固定文案剔除、cue 合并 106 条；`run_merge_unit.py` 中点对齐、相似度分级、数字/术语升级、时间偏移、跨文字判定 74 条；`run_adapters_unit.py` AES NIST 向量、MediaInfo、HTTP、HLS 解析、平台目录、yt-dlp 分类与脱敏 126 条；`run_stream_unit.py` 路由、窗口取音频/帧、分片缺失后的时间轴映射、discontinuity、解码隔离、上限与校验 174 条；`run_frames_unit.py` 时间解析、四种抽帧计划、去重、索引、复用 63 条；`run_digest_unit.py` 字幕解析、可信度评估、摘要去重与时间覆盖、文字来源选择、QC 窗口回归 130 条；`run_online_unit.py` 窗口规划、任务状态判定、时间轴汇总 53 条；`run_status_unit.py` `task_status` 词表与各脚本 `judge_task` 矩阵 46 条；`run_subtitle_unit.py` JSON→SRT/VTT 毫秒取整、坏段跳过、不覆盖、不改源 69 条。
 
 > 第三方项目、维护方、许可证见 `references/09-attribution.md`（含 yt-dlp / FFmpeg / video-digest 架构参考）；本机实测环境快照见 `references/06-environment.md` §7.1.1，已验证范围见 `README.md`「已知限制」。换机器时先按 `references/06-environment.md` 复核，不要照抄任何数字。版本规划见 `ROADMAP.md`，融合架构见 `docs/融合架构.md`。

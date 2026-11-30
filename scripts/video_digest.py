@@ -33,6 +33,7 @@ Examples:
 """
 import argparse
 import datetime
+import difflib
 import json
 import os
 import re
@@ -52,8 +53,13 @@ import frame_grab as fg            # noqa: E402
 import media_stream as ms          # noqa: E402
 import online_transcribe as ot     # noqa: E402
 import qc_check as qc              # noqa: E402
+import task_status as tasks        # noqa: E402
 import transcribe as tr            # noqa: E402
 from adapters import base, net, registry, tools  # noqa: E402
+
+# A subtitle/official text below this share of the processed range is quoted as
+# "partial", never presented as the full script of the video.
+FULL_TEXT_COVERAGE = es.FULL_TEXT_COVERAGE
 
 SCHEMA_VERSION = "digest-1"
 DEFAULT_FRAMES = 8
@@ -350,13 +356,43 @@ def assess_text(text, segs, duration, kind, detail=None, span=None):
 
 # ----------------------------------------------------------------- summary ---
 
-def split_sentences(text):
+# Two sentences whose stripped form is at least this similar are treated as one
+# quote: a repeated promo line must not fill half of the summary.
+DEDUP_RATIO = 0.90
+SENT_ANY = re.compile(r"[^\u3002\uff01\uff1f!?\uff1b;\n]+[\u3002\uff01\uff1f!?\uff1b;]?")
+KEY_STRIP = re.compile(r"[\W_]+", re.UNICODE)
+SOURCE_LABELS = {
+    "asr": "ASR 语音转写",
+    "platform-subtitle": "平台字幕（未人工校对）",
+    "platform-auto": "平台自动字幕（低可信）",
+    "local-subtitle": "本地字幕轨",
+    "user-file": "用户提供的文字稿（未与视频核对）",
+    "official": "官方文字稿",
+}
+EMPTY_SUMMARY = {"method": "none", "note": "", "sentences": [], "text": "",
+                 "chars": 0, "keywords": [], "picked": [],
+                 "coverage": None, "source": None}
+
+
+def split_sentences_with_spans(text):
+    """[(char_start, char_end, sentence)] - same sentences as split_sentences.
+
+    The offsets are what make a picked sentence traceable to the original
+    timeline; they never rewrite the text itself.
+    """
     out = []
-    for chunk in SENT_SPLIT.split(text or ""):
-        chunk = (chunk or "").strip()
-        if len(chunk) >= 8:
-            out.append(chunk)
+    for m in SENT_ANY.finditer(text or ""):
+        raw = m.group(0)
+        chunk = raw.strip()
+        if len(chunk) < 8:
+            continue
+        lead = len(raw) - len(raw.lstrip())
+        out.append((m.start() + lead, m.start() + lead + len(chunk), chunk))
     return out
+
+
+def split_sentences(text):
+    return [chunk for _cs, _ce, chunk in split_sentences_with_spans(text)]
 
 
 def _tokens(text):
@@ -369,61 +405,252 @@ def _tokens(text):
     return [t for t in toks if t not in STOPWORDS]
 
 
+def _dedupe_sentences(items, ratio=DEDUP_RATIO):
+    """Drop exact and near-duplicate sentences, keeping the earliest one."""
+    kept, keys, dropped = [], [], 0
+    for item in items:
+        key = KEY_STRIP.sub("", item[2])
+        if not key:
+            dropped += 1
+            continue
+        dup = False
+        for other in keys:
+            if key == other:
+                dup = True
+                break
+            short = min(len(key), len(other))
+            long_ = max(len(key), len(other))
+            if short / float(long_) >= 0.6 and \
+                    difflib.SequenceMatcher(None, key, other).ratio() >= ratio:
+                dup = True
+                break
+        if dup:
+            dropped += 1
+        else:
+            kept.append(item)
+            keys.append(key)
+    return kept, dropped
+
+
+def segment_time_index(text, segs):
+    """(spans, shift) or None: map char offsets in text to (start, end) seconds.
+
+    Only accepted when the segment texts concatenate to exactly this text
+    (modulo the leading/trailing strip that _pipe_text applies). Otherwise a
+    sentence cannot be located on the original timeline and no timestamp is
+    claimed for it - a wrong timestamp is worse than a missing one.
+    """
+    if not segs:
+        return None
+    parts = []
+    for seg in segs:
+        if not isinstance(seg, dict):
+            return None
+        part = seg.get("t")
+        parts.append("" if part is None else str(part))
+    joined = "".join(parts)
+    if not joined:
+        return None
+    stripped = joined.strip()
+    if text == joined:
+        shift = 0
+    elif text == stripped:
+        shift = len(joined) - len(joined.lstrip())
+    else:
+        return None
+    spans, pos = [], 0
+    for seg, part in zip(segs, parts):
+        s, e = seg.get("s"), seg.get("e")
+        if not (qc.is_finite_number(s) and qc.is_finite_number(e)):
+            return None
+        spans.append((pos, pos + len(part), float(s), float(e)))
+        pos += len(part)
+    return spans, shift
+
+
+def _sentence_times(items, index):
+    """[(start, end)] aligned with items, None where the span cannot be placed."""
+    if not index:
+        return [None] * len(items)
+    spans, shift = index
+    out = []
+    for char_start, char_end, _sentence in items:
+        a = char_start - shift
+        b = max(a + 1, char_end - shift)
+        touched = [(s, e) for x, y, s, e in spans if x < b and y > a]
+        if touched:
+            out.append((min(s for s, _e in touched),
+                        max(e for _s, e in touched)))
+            continue
+        # sentence begins in the gap between two segments: snap forward
+        later = [(s, e) for x, _y, s, e in spans if x >= a]
+        out.append(later[0] if later else None)
+    return out
+
+
+def _pick_sentences(scored, limit, timed):
+    """Top sentences, at most one per time bucket when the timeline is known."""
+    ranked = sorted(scored, key=lambda it: (-it["score"], it["i"]))
+    known = [it for it in ranked if it["time"]]
+    if timed and limit > 1 and len(known) >= 2:
+        first = min(it["time"][0] for it in known)
+        last = max(it["time"][1] for it in known)
+        span = last - first
+        if span > 0:
+            buckets = min(limit, len(known))
+            best = {}
+            for it in ranked:
+                if not it["time"]:
+                    continue
+                idx = int((it["time"][0] - first) / span * buckets)
+                idx = max(0, min(buckets - 1, idx))
+                best.setdefault(idx, it)
+            picked = [best[k] for k in sorted(best)]
+            if len(picked) < limit:
+                chosen = {id(it) for it in picked}
+                for it in ranked:
+                    if len(picked) >= limit:
+                        break
+                    if id(it) not in chosen:
+                        picked.append(it)
+                        chosen.add(id(it))
+            return picked
+    return ranked[:limit]
+
+
 def extractive_summary(text, max_chars=SUMMARY_MAX_CHARS,
-                       max_sentences=SUMMARY_SENTENCES):
+                       max_sentences=SUMMARY_SENTENCES, segs=None,
+                       source=None):
     """Frequency-scored extractive summary. Deterministic, offline, no model.
 
     This is a quote picker, not a writer: every sentence comes from the source.
+    Repeated sentences are dropped before scoring; when the timeline is known
+    the picks are spread over the whole video instead of only its opening.
     """
-    sentences = split_sentences(text)
-    if not sentences:
-        return {"method": "none", "sentences": [], "text": "", "chars": 0,
-                "keywords": []}
+    items = split_sentences_with_spans(text)
+    if not items:
+        out = dict(EMPTY_SUMMARY)
+        out["source"] = source
+        return out
+    items, dropped = _dedupe_sentences(items)
+    if not items:
+        out = dict(EMPTY_SUMMARY)
+        out["source"] = source
+        return out
+    times = _sentence_times(items, segment_time_index(text, segs))
+    timed = any(t is not None for t in times)
     freq = {}
-    for s in sentences:
-        for tok in _tokens(s):
+    for _cs, _ce, sentence in items:
+        for tok in _tokens(sentence):
             freq[tok] = freq.get(tok, 0) + 1
     scored = []
-    for i, s in enumerate(sentences):
-        toks = _tokens(s)
-        base_score = sum(freq.get(t, 0) for t in toks) / float(max(len(toks), 1))
-        position = 0.30 if i == 0 else (0.12 if i == len(sentences) - 1 else 0.0)
-        scored.append((base_score + position, i, s))
-    picked = sorted(scored, key=lambda x: (-x[0], x[1]))[:max_sentences]
-    picked = [p for _, _, p in sorted(picked, key=lambda x: x[1])]
-    out, used = [], 0
-    for s in picked:
-        if used + len(s) > max_chars and out:
-            continue
-        out.append(s)
-        used += len(s)
+    last = len(items) - 1
+    for i, (char_start, char_end, sentence) in enumerate(items):
+        toks = _tokens(sentence)
+        base = sum(freq.get(t, 0) for t in toks) / float(max(len(toks), 1))
+        position = 0.30 if i == 0 else (0.12 if i == last else 0.0)
+        scored.append({"score": base + position, "i": i,
+                       "start": char_start, "end": char_end,
+                       "text": sentence, "time": times[i]})
+    chosen = sorted(_pick_sentences(scored, max_sentences, timed),
+                    key=lambda it: it["i"])
+    out, picked, used, truncated = [], [], 0, 0
+    for it in chosen:
+        if used >= max_chars:
+            break
+        room = max_chars - used
+        sentence = it["text"]
+        cut = False
+        if len(sentence) > room:
+            if room >= 2:
+                sentence = sentence[:room - 1] + "…"
+                cut = True
+            elif out:
+                continue
+            else:
+                sentence = sentence[:room]
+                cut = True
+        out.append(sentence)
+        used += len(sentence)
+        if cut:
+            truncated += 1
+        time = it["time"]
+        picked.append({"s": round(time[0], 3) if time else None,
+                       "e": round(time[1], 3) if time else None,
+                       "text": sentence, "truncated": cut})
     # Bigrams glued together by function characters ("个是", "五五") are
     # frequent but tell a reader nothing; drop them instead of padding the list.
     keywords = [k for k, _ in sorted(freq.items(), key=lambda kv: (-kv[1], kv[0]))
                 if len(k) >= 2 and not (set(k) & WEAK_CHARS)][:10]
+    known = [t for t in times if t]
+    first_s = round(min(s for s, _e in known), 3) if known else None
+    last_s = round(max(e for _s, e in known), 3) if known else None
+    coverage = {
+        "sentences_total": len(items) + dropped,
+        "sentences_unique": len(items),
+        "duplicates_dropped": dropped,
+        "selected": len(out),
+        "sentences_with_time": len(known),
+        "time_mapped": bool(known),
+        "first_s": first_s,
+        "last_s": last_s,
+        "span_s": round(last_s - first_s, 3) if known else None,
+        "truncated": truncated,
+    }
     return {"method": "extractive-frequency-score",
             "note": "抽取式摘录：句子原文来自文字稿/官方稿，未使用生成式模型",
             "sentences": out, "text": "".join(out), "chars": used,
-            "keywords": keywords}
+            "keywords": keywords, "picked": picked,
+            "coverage": coverage, "source": source}
 
 
-def build_summary(primary_text, official_text, transcript_text, frames_block):
-    speech = extractive_summary(transcript_text) if transcript_text else None
-    official = (extractive_summary(official_text)
+def build_summary(primary_text, official_text, transcript_text, frames_block,
+                  primary_segs=None, official_segs=None, primary_kind=None):
+    """Three clearly labelled extract summaries: speech, official, combined."""
+    speech = (extractive_summary(transcript_text, segs=primary_segs,
+                                 source="asr")
+              if transcript_text else None)
+    official = (extractive_summary(official_text, segs=official_segs,
+                                   source="official")
                 if official_text and official_text != (transcript_text or primary_text)
                 else None)
-    basis = speech or official or extractive_summary(primary_text or "")
+    basis = extractive_summary(primary_text or "", segs=primary_segs,
+                               source=primary_kind or "unknown")
+    if not basis.get("text"):
+        # Nothing usable in the displayed text (too short): fall back to a
+        # labelled source instead of claiming an empty "combined" summary.
+        basis = speech or official or basis
     visual = {
         "available": False,
         "reason": "本工具没有视觉/多模态模型：只抽帧供人工查看，不推断画面内容",
         "frames": frames_block.get("count", 0) if frames_block else 0,
         "index": frames_block.get("index") if frames_block else None,
     }
+    duplicate_of = None
+    if basis.get("text"):
+        if speech and basis.get("text") == speech.get("text"):
+            duplicate_of = "speech"
+        elif official and basis.get("text") == official.get("text"):
+            duplicate_of = "official"
+    sources = []
+    if speech:
+        sources.append({"block": "speech", "source": "asr"})
+    if official:
+        sources.append({"block": "official", "source": "official"})
+    if basis.get("text"):
+        sources.append({"block": "combined",
+                        "source": basis.get("source") or primary_kind or "unknown"})
     combined = {
-        "available": bool(basis and basis.get("text")),
+        "available": bool(basis.get("text")),
         "basis": "text-only（语音/字幕文字，未结合画面语义）",
-        "text": basis.get("text", "") if basis else "",
-        "keywords": basis.get("keywords", []) if basis else [],
+        "text": basis.get("text", ""),
+        "keywords": basis.get("keywords", []),
+        "sentences": basis.get("sentences", []),
+        "picked": basis.get("picked", []),
+        "coverage": basis.get("coverage"),
+        "source": basis.get("source") or primary_kind,
+        "sources": sources,
+        "duplicate_of": duplicate_of,
         "note": "综合摘要只使用文字来源；画面内容未分析，见 visual.unavailable 原因",
     }
     return {"speech": speech, "official": official,
@@ -656,6 +883,49 @@ def qc_of_text(duration, segs, text):
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
+def judge_task(data, mode):
+    """Verdict for one digest: writing digest.md does not mean it is complete."""
+    text = (data.get("text") or "").strip()
+    segs = data.get("segments") or []
+    frames = data.get("frames") or {}
+    if mode == "frames":
+        if frames.get("count"):
+            return tasks.normalize("completed")
+        return tasks.normalize("failed", ["--mode frames produced no frames"])
+    if not text or not segs:
+        if frames.get("count"):
+            return tasks.normalize(
+                "partial", ["only frames: this video has no usable text transcript"])
+        return tasks.normalize("failed", ["no text and no frames: digest is empty"])
+
+    status, reasons = "completed", []
+    src = data.get("text_source") or {}
+    if not src.get("reliable_full_text"):
+        coverage = src.get("coverage")
+        if coverage is not None and coverage < FULL_TEXT_COVERAGE:
+            why = ("text covers %.0f%% of the processed range; it is not a full script"
+                   % (coverage * 100.0))
+        elif not src.get("time_aligned"):
+            why = "text has no timeline: it cannot be located to the second"
+        else:
+            why = ("text source %r is not a verified full text"
+                   % (src.get("kind"),))
+        status, reasons = tasks.combine(status, reasons, "partial", [why])
+
+    verdicts = data.get("qc") or {}
+    for label, verdict in (("ASR", verdicts.get("asr")),
+                           ("text", verdicts.get("text"))):
+        if not isinstance(verdict, dict):
+            continue
+        if verdict.get("status") == "ERROR":
+            status, reasons = tasks.combine(
+                status, reasons, "failed", ["%s QC reported ERROR" % label])
+        elif verdict.get("status") == "REVIEW":
+            status, reasons = tasks.combine(
+                status, reasons, "needs_review", ["%s QC needs review" % label])
+    return tasks.normalize(status, reasons)
+
+
 # --------------------------------------------------------------- assemble ---
 
 def build_digest(args, info, duration, start, end, primary, official,
@@ -687,7 +957,10 @@ def build_digest(args, info, duration, start, end, primary, official,
         "summary": build_summary(primary.get("text", ""),
                                  (official or {}).get("text", ""),
                                  (transcript or {}).get("text", ""),
-                                 frames_block),
+                                 frames_block,
+                                 primary_segs=primary.get("segs"),
+                                 official_segs=(official or {}).get("segments"),
+                                 primary_kind=primary.get("kind")),
         "params": {
             "mode": args.mode, "start": start, "end": end,
             "language": args.language, "model": os.path.basename(
@@ -712,6 +985,36 @@ def build_digest(args, info, duration, start, end, primary, official,
     return data
 
 
+def _append_summary_body(lines, block):
+    """One summary block: provenance, quotes with original times, coverage."""
+    label = SOURCE_LABELS.get(block.get("source") or "",
+                               block.get("source") or "")
+    if label:
+        lines.append("- 来源: %s\n" % label)
+    picks = block.get("picked") or [
+        {"s": None, "e": None, "text": s}
+        for s in block.get("sentences") or []]
+    for p in picks:
+        if p.get("s") is not None and p.get("e") is not None:
+            lines.append("- [%.2f - %.2f] %s\n" % (p["s"], p["e"], p["text"]))
+        else:
+            lines.append("- %s\n" % p.get("text", ""))
+    cov = block.get("coverage") or {}
+    if cov.get("span_s") is not None:
+        lines.append("\n- 时间覆盖: %.2fs - %.2fs（选中 %d / %d 句，去重 %d 句）\n"
+                     % (cov["first_s"], cov["last_s"], cov.get("selected") or 0,
+                        cov.get("sentences_total") or 0,
+                        cov.get("duplicates_dropped") or 0))
+    elif picks:
+        lines.append("\n- 时间覆盖: 无法映射到原时间轴（该文字稿缺少可用段级时间）\n")
+    if cov.get("truncated"):
+        lines.append("- 有 %d 句超出字数预算，已截断并以 … 标注\n"
+                     % cov["truncated"])
+    if block.get("keywords"):
+        lines.append("- 关键词: %s\n" % "、".join(block["keywords"]))
+    lines.append("\n")
+
+
 def build_md(data):
     src = data["source"]
     rng = data["range"]
@@ -726,8 +1029,12 @@ def build_md(data):
              % (data["text_source"].get("kind"),
                 data["text_source"].get("confidence"),
                 ("有原始时间轴" if data["text_source"].get("time_aligned")
-                 else "无时间轴")),
-             "\n"]
+                 else "无时间轴"))]
+    if data.get("task_status", "completed") != "completed":
+        lines.append("- 任务状态: %s（%s）\n"
+                     % (data["task_status"],
+                        "；".join(data.get("task_reasons") or [])))
+    lines.append("\n")
     if data["text_source"].get("warnings"):
         lines.append("## 文字稿校验\n\n")
         for w in data["text_source"]["warnings"]:
@@ -740,14 +1047,16 @@ def build_md(data):
         if not block or not block.get("text"):
             continue
         lines.append("## %s\n\n" % title)
-        for s in block.get("sentences") or []:
-            lines.append("- %s\n" % s)
-        if block.get("keywords"):
-            lines.append("\n关键词: %s\n" % "、".join(block["keywords"]))
-        lines.append("\n")
+        _append_summary_body(lines, block)
     comb = summary.get("combined") or {}
-    if comb.get("text"):
-        lines.append("## 综合摘要（仅文字，不含画面语义）\n\n%s\n\n" % comb["text"])
+    if comb.get("text") and not comb.get("duplicate_of"):
+        lines.append("## 综合摘要（仅文字，不含画面语义）\n\n")
+        _append_summary_body(lines, comb)
+    elif comb.get("duplicate_of"):
+        other = {"speech": "语音摘要", "official": "官方稿摘要"}
+        lines.append("## 综合摘要\n\n- 与%s同源且选句相同，不重复列出；"
+                     "画面内容未分析\n\n"
+                     % other.get(comb["duplicate_of"], "上述摘要"))
     lines.append("## 画面\n\n")
     vis = summary.get("visual") or {}
     if vis.get("frames"):
@@ -1018,6 +1327,7 @@ def main(argv=None):
                         end if end is not None else (duration or 0.0),
                         primary, official, transcript, transcript_path, asr_qc,
                         frames_block, warnings)
+    data.update(judge_task(data, args.mode))
     digest_json = os.path.join(out_dir, "digest.json")
     digest_md = os.path.join(out_dir, "digest.md")
     tr.write_pair(digest_json, data, digest_md, build_md(data))
@@ -1029,6 +1339,9 @@ def main(argv=None):
         print("完成：%s | 文字来源 %s（%s）| %d 段 | 抽帧 %d 张"
               % (data["tag"], us.get("kind"), us.get("confidence"),
                  len(data.get("segments") or []), frames_block.get("count", 0)))
+        if data["task_status"] != "completed":
+            print("任务状态：%s（%s）"
+                  % (data["task_status"], "；".join(data["task_reasons"])))
         if data.get("summary", {}).get("combined", {}).get("text"):
             print("摘要：%s" % data["summary"]["combined"]["text"][:160])
         print("   json: %s" % digest_json)

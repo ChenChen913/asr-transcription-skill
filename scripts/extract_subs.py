@@ -34,6 +34,16 @@ import subprocess
 import sys
 import unicodedata
 
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+
+import task_status as tasks  # noqa: E402
+
+# Below this share of the duration the track is a partial script, not a full
+# one (songs, silent stretches and missing cues leave real holes).
+FULL_TEXT_COVERAGE = 0.8
+
 # Codecs whose payload is text. Anything not listed here and not in
 # GRAPHIC_CODECS is treated as graphic: guessing wrong on an unknown codec
 # yields a garbage "transcript", while refusing only costs an ASR run.
@@ -438,6 +448,18 @@ def obtain_text(path, out_json, opts):
     return text, track, None, info, ""
 
 
+def judge_task(segs, coverage):
+    """Coverage-aware verdict for one extracted subtitle track."""
+    if not segs:
+        return tasks.normalize("failed", ["no subtitle cues were readable"])
+    if coverage is not None and coverage < FULL_TEXT_COVERAGE:
+        return tasks.normalize(
+            "partial",
+            ["subtitle covers %.0f%% of the duration; it is not a full script"
+             % (coverage * 100.0)])
+    return tasks.normalize("completed")
+
+
 def process_one(path, opts):
     """Return a record dict; never raises for expected failures."""
     rec = {"src": path, "status": "failed", "reason": "", "segments": 0,
@@ -499,6 +521,7 @@ def process_one(path, opts):
         "timestamps": True, "segments": segs, "text": body, "chars": len(body),
         "stats": stats, "error": None,
     }
+    data.update(judge_task(segs, stats.get("coverage")))
 
     os.makedirs(os.path.dirname(os.path.abspath(out_json)), exist_ok=True)
     write_pair(out_json, data, out_md, build_md(key, meta, segs, stats))

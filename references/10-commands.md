@@ -67,10 +67,25 @@ python scripts/merge_sources.py --heard "out/01.json" --seen "out/01.srt.json" -
 python scripts/transcribe.py --wav "<编号>.wav" --model "<模型目录>" --out "out/<配置>_<编号>.json" --tag "<配置>_<编号>"
 python scripts/qc_check.py "out/<配置>_<编号>.json"          # 人读
 python scripts/qc_check.py "out/<配置>_<编号>.json" --json   # 机读，可接 CI
-python tests/run_smoke.py
+# 十三套离线测试（零网络 / 零模型 / 零 GPU）
+for t in smoke transcribe_unit subs_unit batch_unit ocr_unit merge_unit adapters_unit stream_unit frames_unit digest_unit online_unit status_unit subtitle_unit; do
+  python "tests/run_$t.py"
+done
 ```
 
 > `qc_check.py` 退出码 1 = 有 ERROR 或 RED/REVIEW（**需人工复核，不等于判错**），0 = 无需复核。阈值严格大于：`gap > 8.00 s`、`overrun > 0.50 s`；可用 `--gap 10` / `--tail 15` 调整。分级含义见 `04-quality.md` §5.2.1。
+
+### 转成 SRT / VTT（不重跑 ASR）
+
+```bash
+python scripts/to_subtitle.py "out/<配置>_<编号>.json"                     # 同目录生成 .srt + .vtt
+python scripts/to_subtitle.py "out/01.json" --format srt --out-dir "subs"  # 只出 SRT，集中到 subs/
+python scripts/to_subtitle.py "out/"*.json --force                        # 覆盖已存在的同名 .srt/.vtt
+```
+
+> `to_subtitle.py` 只读产物 JSON 里已有的段级时间轴（`s/e/t`，也接受 `start/end/text`），**不重跑 ASR、不改源 JSON**。默认两种格式都写、写在 JSON 同目录；已存在的 `.srt/.vtt` 默认不覆盖（可能是视频自带字幕），`--force` 才覆盖；不可表示的 cue（非法时间、`end<=start`、乱序、空文本）跳过并计数，不静默改写。退出码 `0` 干净、`1` 至少写出一个文件但有 cue 被跳过或某个输入失败、`2` 什么都没写（包括全部目标已存在且未给 `--force`）。
+>
+> 导出前先看 JSON 顶层的 `task_status`：`completed` / `partial` / `needs_review` / `failed` 分别表示无已知缺失 / 已知覆盖缺口 / 有迹象可能不对 / 没有可用产物；**写出 MD 或退出码 0 都不等于 completed**，原因在 `task_reasons`。
 
 ### 整文件夹批量跑（串行）
 
