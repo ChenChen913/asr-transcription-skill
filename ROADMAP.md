@@ -10,6 +10,7 @@
 
 | 版本 | 日期 | 做了什么 |
 |---|---|---|
+| **v1.5** | **2026-11-30** | **质量加固（不重构、不加功能）**：① `batch_transcribe.py` 完整继承单文件 `task_status` / `task_reasons`——`results[]` 新增 `task_status` / `task_reasons` / `task_status_origin`，顶层新增 `task_counts`，批次 `task_status` 由单文件状态 + 进程失败 / 超时 / 中断 / 产物完整性汇总（全部 completed → completed；有 needs_review → needs_review；有失败但有可用结果 / partial / 中断 → partial；全部失败或无输入 → failed），退出码语义不变但 **exit 0 + JSON/MD 齐全不再等于批次 completed**；无 `task_status` 的历史 JSON 按 error / QC / timeline 推断并标 `inferred`，不默认 completed；声明 `failed` 的产物不再被当作已完成跳过。旧字段全部保留、CLI 参数不变。② `online_transcribe.run_windows` 修正：`fetch_audio` 返回的 `missing_intervals` 已是绝对区间，旧代码在窗口起点 > 0 时又加了一次窗口偏移，导致顶层 `timeline.missing_intervals` / QC RED 位置错位。③ 新增 `tests/run_batch_status_unit.py`（155 条，场景 A–H 直接断言最终 `_batch/summary.json`）与 `tests/run_media_unit.py`（220 条，需本机 ffmpeg：现场生成带 `EXT-X-DISCONTINUITY` 的 TS / fMP4 清单经真实 `fetch_audio` 解码核对时间轴，缺失 / 损坏分片走到 QC 与任务状态，SRT/VTT 由 ffprobe / ffmpeg 解析）。十四套离线 **2446** + 媒体 220 = **2666** 断言；`to_subtitle.py` 与 `media_stream.py` 本身未改（实测已满足）。CI 加入新套件（媒体套件无 ffmpeg 时自跳过）。 |
 | **v1.4** | **2026-11-30** | **时间轴正确性与任务状态**：在线 HLS 窗口不再把存活分片首尾拼接（会把缺失点之后的音频整体前移，ASR 时间戳随之系统性偏早），改为按 playlist 连续性分组成 runs、每个 run 单独解码后按原位置放回，缺失区间在原位补静音；`fetch_audio` 保持 `covered_start=start` / `covered_end=end`（WAV 与请求区间精确对齐）并返回 `timeline` 块（`placement` / `reliable` / `incomplete` / `missing_intervals` / `audio_intervals` / `audio_seconds` / `discontinuity_crossed` / `issues`）与 `missing_fragments`；`fetch_frame` 在覆盖目标时间点的分片缺失时直接拒绝，不取相邻分片冒充。`EXT-X-DISCONTINUITY` 与 `EXT-X-MAP` 变化都切分 run。新增 `scripts/task_status.py` 统一四态完成度（completed / partial / needs_review / failed，严重度只升不降），6 个生产脚本 + 批量摘要写 `task_status` / `task_reasons`，写出 MD 或退出 0 不再等于成功。新增 `scripts/to_subtitle.py` 从产物 JSON 导出 SRT/VTT（不重跑 ASR、不改源 JSON）。`qc_check.py` 新增 `AUDIO WINDOW INCOMPLETE` / `TIMELINE UNRELIABLE` 两个 RED。`video_digest.py` 摘要按相似度去重、按时间分桶覆盖全片、逐句带原始时间与来源标签、综合摘要标 `duplicate_of`。十三套离线测试 **2291** 断言（v1.3 为 1928，+363）。 |
 | v0.1 | 2026-11-05 | 把《转写经验（通用版）》拆成三级加载的 Skill：精简 `SKILL.md` + 10 个 `references/` + 完整原文归档 `docs/`；附 `check_env.py`、`qc_check.py`。建私有仓库。 |
 | v0.2 | 2026-11-05 | 依据首轮审核补 `transcribe.py`（真跑转写、GPU→CPU 回退）、重写 `qc_check.py`（无时间戳识别、退出码）、`LICENSE`、`tests/run_smoke.py`；同步过时表述；仓库转公开。 |
@@ -30,6 +31,20 @@
 | **v1.1** | **2026-11-06** | **长片实测（把「>30 分钟未验证」变成有数据）**：D 盘 8 条素材共 776 分钟，抽帧确认后选 2 条全长听写（44.2 / 158.5 分钟）+ 4 条 10 分钟片段读字幕。三个真缺陷并修好：① 纯字幕画面被 60 分位字号切分砍掉大半框，导致有双语字幕的电影被判"无字幕带"——加严格路径失败后的原样重试；② 窄裁剪把中英两行并成一个框读成乱码——数 y 层识别双行，改用整块下半幅检测 + 接受范围覆盖两行；③ 长片配乐段解码器整段复读（8 段 / 1066 字），旧质检只泛泛报密度低——新增 REPEAT LOOP。另把"英文原声 + 中文字幕"的互校从"可能不是同一个文件"改成明说语言不同。测试 1104+43+79+114+80+65 = **1485**。 |
 | **v1.2** | **2026-11-06** | **按第二轮代码审查整改（5 条意见全部核实成立，1 条只采纳一半）**：① 固定文案过滤从"全局文字集合"改为 `(槽位, 帧)` 删除掩码，不再误删后面出现的同句台词；② `merge_sources.load()` 拒绝无效时间轴，不再 `max(e,s)` 夹值 + 静默排序；③ `--max-frames` 降频到 ≤0.5 fps 时明确标记低覆盖率（参数 / MD / 控制台）并给出分段做法，**不**做成自动分段；④ 音频解码改为临时文件 + `wave` 完整性校验 + 原子替换，残缺缓存触发重解码；⑤ `stage_aside()` 备份失败回滚并让任务失败，不再静默吞异常。六套测试 1104+43+79+145+106+74 = **1551**。 |
 | **v1.3** | **2026-11-30** | **融合在线视频（承接 video-digest）**：新增 `adapters/` 12 个文件——统一 `MediaInfo` 26 键契约、纯 Python AES-128、自研 HLS 解析（master/媒体清单、EXT-X-MEDIA 音频轨、EXT-X-MAP、BYTERANGE、DISCONTINUITY、分片缺失容忍）、平台目录与失败分类、本地/直链/yt-dlp/央视频（pure Python 重写 ysp.js 签名）/央视网适配器；新增 5 个 CLI：`probe_media.py`（只解析不下载）、`media_stream.py`（按窗口取音频/帧）、`frame_grab.py`（四种抽帧 + 去重 + 索引）、`online_transcribe.py`（复用 transcribe 的模型与回退，模型只建一次，时间戳绝对化）、`video_digest.py`（文字稿/字幕优先 + 抽帧 + 摘要 + QC 编排）。`qc_check.py` 增加 `window` 口径（短窗口不再误报密度/尾部）。新增 4 套离线测试 377 断言，十套合计 **1928**。平台实测分级：央视频 / B 站 / 微博 / 央视网 / YouTube 已验证；抖音 / 西瓜 / 优酷 / Vimeo 需 Cookie；腾讯部分支持；小红书 / 爱奇艺当前失败；快手 / 视频号手动导入。新增 `references/11-platforms.md`、`12-online-video.md`、`13-official-text.md` 与 `docs/融合架构.md`；SKILL/README（中英）/facts 同步。**未迁移** video-digest 的 `cleanup.sh`（pip uninstall / 清缓存）与硬编码 Android 路径；不保留两套 ASR、不下载整片、不绕 DRM。 |
+
+### v1.5 质量加固：批次状态继承、discontinuity 真实媒体验证、字幕导出实测（2026-11-30）
+
+**起点**：v1.4 让单文件产物有了四态 `task_status`，但 `batch_transcribe.py` 仍只看子进程退出码与 JSON/MD 是否齐全——一个转写出空文本（`needs_review`）的文件在批处理里仍是 `ok`，整个批次会被标成 `completed`。单文件状态和批次状态对不上，这是 v1.4 口径上的漏洞，列为 P1。
+
+**P1 批次继承单文件状态（`scripts/batch_transcribe.py`）**：`read_metrics()` 增读 `task_status` / `task_reasons` / `task_status_origin`，每个结果记录保留这三个键；新增 `infer_task_status()` 处理没有 `task_status` 的历史 JSON（`error` / QC ERROR → failed；空分段 / `timestamps=false` / QC REVIEW / `timeline.reliable=false` → needs_review；`timeline.incomplete` / 有 `missing_intervals` → partial；分段非空且无负面信号 → completed；一律标 `origin=inferred`；未知取值 → needs_review）。`judge_task(counts, finished, file_states)` 的优先级：无输入 / 全部 failed 或 timeout → failed；有 needs_review → needs_review；有失败但有可用结果 / 有 partial / 中断 → partial；否则 completed。`task_reasons` 逐文件保留（`<key>: task=<status> (<reasons>)`）。`is_done()` 不再把声明 `failed` 的产物视为已完成。退出码保持 v1.4 口径（有 failed / timeout → 1），控制台末尾打印 `task status:` 行。证据在 `tests/run_batch_status_unit.py`：场景 A 全绿 → completed；B 单文件 needs_review、exit 0、JSON+MD 齐全 → 不是 completed；C 1 failed → partial；D 1 needs_review → needs_review 且带原因；E 全失败 → failed；F 中断 → 不是 completed；G 历史 JSON → 推断值 + `inferred`，不抛异常；H 只有 JSON / 坏 JSON → failed。全部以最终 `_batch/summary.json` 为断言对象。
+
+**P1 HLS discontinuity 真实媒体验证（`tests/run_media_unit.py`，`media_stream.py` 未改）**：用 ffmpeg 生成每 2 s 换一个频率的音频块，两套编码（A：AAC 48 kHz 单声道；B：AAC 44.1 kHz 立体声，独立运行故 PTS 从 0 重置）分别切成 TS 与 fMP4 分片，手工拼播放列表并插入 `#EXT-X-DISCONTINUITY`（fMP4 同时换 `EXT-X-MAP`），本机回环 HTTP 服务后走真实 `fetch_audio` → Goertzel 逐秒测频。实测：断点处音频块边界与播放列表位置偏差 ≤ 20 ms（8.0 s 处测得 7.98），其余为 0；TS 中 B 的首个分片媒体 `start_time` 为 1.400 s、fMP4 为 0.000 s，而播放列表位置为 8.000 s，证明 PTS 确实重置且现有按游程解码 + 原位放回的策略成立。缺失 B 首分片 → `partial`、`reliable` 保持 true、QC 只报 `AUDIO WINDOW INCOMPLETE`（8.0–10.0 s）；再损坏一个 A 分片 → 两条 RED、`needs_review`，缺失区间位置正确。**边界**：ASR 一步是假模型，不是在线平台验证；真实平台上的 discontinuity 清单尚未专门取样。同轮发现并修正 `online_transcribe.run_windows` 对绝对区间重复加窗口偏移的问题（见版本表）。
+
+**P2 字幕导出实测（`to_subtitle.py` 未改）**：真实在线 / 本地转写 JSON 导出 SRT / VTT，ffprobe 解析出 2 包、pts 20.82 / 26.79 与时长 5.97 / 13.19 与 JSON 完全一致，SRT 为 `HH:MM:SS,mmm`、VTT 有 `WEBVTT` 头；ffmpeg 往返转换通过（ffmpeg 自带的 VTT 编码器不转义 `-->`，本仓库实现更严格）。边界用例（毫秒进位、负数、`e <= s`、空文本、`&` `<` `>` 转义、不覆盖、源 JSON sha256 不变）由 `run_subtitle_unit.py` 69 条覆盖。
+
+**测试账本**：十四套离线 **2446**（v1.4 为 2291，+155），加 `run_media_unit.py` 220 共 **2666**；CI 加入 `run_batch_status_unit.py`，`run_media_unit.py` 在无 ffmpeg 的 runner 上打印 SKIPPED。真实回归：B 站免 Cookie 窗口转写（2 段 / 38 字，QC OK，completed）、本地 cuda 转写、真实批处理 CLI（1 语音 + 1 静音 → `done: 2 ok` 但 `task status: needs_review`）均通过；cp936 控制台 `--help`、中文 / 空格路径通过。
+
+**没做的**：批处理退出码语义未改（保持 CI 兼容）；中断后 `counts.total` 只含已处理文件（原有行为）；损坏分片导致的解出时长不符仍走 `reliable=false` → `needs_review` 的保守策略，未加逐分片检测；真实在线平台 discontinuity 清单未取样。
 
 ### v1.4 时间轴正确性、统一任务状态与字幕导出（2026-11-30）
 
@@ -431,12 +446,14 @@ python tests/run_smoke.py` → **2 failures**（`no_duration` 找不到中文诊
 
 ```bash
 python -m compileall -q scripts tests adapters   # 含 adapters；跨 shell 可用；py_compile 的 *.py 通配在 Windows shell 下不展开
-# 十三套离线测试（零网络 / 零模型 / 零 GPU），顺序与 CI 一致
-for t in smoke transcribe_unit subs_unit batch_unit ocr_unit merge_unit adapters_unit stream_unit frames_unit digest_unit online_unit status_unit subtitle_unit; do
+# 十四套离线测试（零网络 / 零模型 / 零 GPU），顺序与 CI 一致
+for t in smoke transcribe_unit subs_unit batch_unit batch_status_unit ocr_unit merge_unit adapters_unit stream_unit frames_unit digest_unit online_unit status_unit subtitle_unit; do
   python "tests/run_$t.py"
 done
+# 真实 ffmpeg 媒体套件（需要本机 ffmpeg/ffprobe；没有则 SKIPPED）
+python tests/run_media_unit.py
 # Windows 必做：清空 UTF-8 变量再整轮跑一遍，避免「假绿」
-for t in smoke transcribe_unit subs_unit batch_unit ocr_unit merge_unit adapters_unit stream_unit frames_unit digest_unit online_unit status_unit subtitle_unit; do
+for t in smoke transcribe_unit subs_unit batch_unit batch_status_unit ocr_unit merge_unit adapters_unit stream_unit frames_unit digest_unit online_unit status_unit subtitle_unit; do
   env -u PYTHONUTF8 -u PYTHONIOENCODING python "tests/run_$t.py"
 done
 python scripts/qc_check.py "out/<配置>_<编号>.json" --json

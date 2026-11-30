@@ -6,11 +6,11 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/python-3.13.x-3776ab.svg" alt="Python 3.13.x"></a>
   <img src="https://img.shields.io/badge/platform-Windows%2011%20%C2%B7%20verified-lightgrey.svg" alt="Platform: Windows 11, verified">
-  <img src="https://img.shields.io/badge/tests-2291%20offline%20assertions-brightgreen.svg" alt="2291 offline assertions">
+  <img src="https://img.shields.io/badge/tests-2446%20offline%20%2B%20220%20ffmpeg%20assertions-brightgreen.svg" alt="2446 offline + 220 ffmpeg assertions">
   <a href="https://github.com/ChenChen913/asr-transcription-skill/actions/workflows/tests.yml"><img src="https://github.com/ChenChen913/asr-transcription-skill/actions/workflows/tests.yml/badge.svg" alt="tests"></a>
 </p>
 
-An agent-loadable Chinese audio/video transcription skill: **hearing** (speech transcription) + **seeing** (subtitle-track extraction / on-screen OCR) + **cross-checking the two** — and it can take an online video link directly: parse the platform first and fetch only the window it needs, never the whole video. 2291 offline assertions included.
+An agent-loadable Chinese audio/video transcription skill: **hearing** (speech transcription) + **seeing** (subtitle-track extraction / on-screen OCR) + **cross-checking the two** — and it can take an online video link directly: parse the platform first and fetch only the window it needs, never the whole video. 2446 offline assertions + 220 real-ffmpeg media assertions included.
 
 > [!NOTE]
 > This repository is AI-assisted. Every script and number has been verified by hand, and the process is recorded in [`ROADMAP.md`](ROADMAP.md). Platforms that were not tested are never described as supported — see [Known limitations](#known-limitations).
@@ -168,7 +168,7 @@ flowchart LR
 | Model | A CTranslate2 directory with 5 files: `config.json` / `model.bin` / `preprocessor_config.json` / `tokenizer.json` / `vocabulary.json` |
 | Disk | turbo about 1.51 GiB, large-v3 about 2.88 GiB |
 
-Model weights are **not** in this repository; download them yourself (Hugging Face or a mirror). Without a model, `check_env.py` and all thirteen test suites still run.
+Model weights are **not** in this repository; download them yourself (Hugging Face or a mirror). Without a model, `check_env.py` and all fourteen offline test suites still run.
 
 ### Install
 
@@ -258,7 +258,7 @@ To load it as a Skill inside another agent tool, follow that tool's documented d
 | Frame grabbing | Automated, needs FFmpeg | `scripts/frame_grab.py` |
 | Online on-demand transcription | Automated | `scripts/online_transcribe.py` |
 | Video transcript/summary orchestration | Automated | `scripts/video_digest.py` |
-| Regression tests | Automated | the thirteen suites under `tests/` |
+| Regression tests | Automated | fourteen offline suites + one real-ffmpeg media suite under `tests/` |
 | Audio extraction, cross-engine comparison, diff alignment, editing, record keeping | Agent workflow | The Skill tells the agent which command to run and how to read the result; no script |
 | Listening to the first/last segment, building a glossary, providing the reference transcript, checking commercial licences | Manual | Requires human judgement |
 
@@ -360,7 +360,7 @@ out/
 ├── <key>.md            the readable transcript with the same stem
 ├── <key>.json.prev     exists only during a re-run or after a failed re-run; not a completion
 ├── <key>.md.prev
-├── _batch/summary.json counts + per-file outcome, written after every file
+├── _batch/summary.json process counts + per-file outcome + batch task_status / task_counts, written after every file
 └── _batch/audio/       16 kHz mono decoded copies of non-WAV inputs, reused on retry
 ```
 
@@ -518,7 +518,32 @@ python scripts/to_subtitle.py "out/*.json" --format srt --out-dir subs
 python scripts/to_subtitle.py "out/01.json" --force          # overwrite the existing same-named .srt/.vtt
 ```
 
-Timestamps are rounded to whole milliseconds with `int(round(seconds × 1000))` and are not truncated past the hour; newlines inside a cue are collapsed to spaces (a blank line would cut the cue short), and VTT additionally escapes `&` / `<` / `>` / `-->`. Segments that cannot be represented (invalid, negative, non-finite, `e <= s`, out of order, empty text) are skipped and counted — **timestamps are never silently rewritten**; an existing same-named `.srt` is not overwritten by default (the source video may bring its own sidecar subtitle). Exit codes: 0 clean, 1 at least one file was written but some cues were skipped or an input failed, 2 nothing was written at all (including when the same-named `.srt` / `.vtt` already exists and `--force` was not given).
+Timestamps are rounded to whole milliseconds with `int(round(seconds × 1000))` and are not truncated past the hour; newlines inside a cue are collapsed to spaces (a blank line would cut the cue short), and VTT additionally escapes `&` / `<` / `>` / `-->`. Segments that cannot be represented (invalid, negative, non-finite, `e <= s`, out of order, empty text) are skipped and counted — **timestamps are never silently rewritten**; an existing same-named `.srt` is not overwritten by default (the source video may bring its own sidecar subtitle). Exit codes: 0 clean, 1 at least one file was written but some cues were skipped or an input failed, 2 nothing was written at all (including when the same-named `.srt` / `.vtt` already exists and `--force` was not given). Export **reads only the segment timeline of an existing JSON** and never re-runs ASR; when the JSON is `needs_review` / `partial` the subtitles are still written, but `to_subtitle.py` reports the source file's status and reasons, and the trustworthiness of the subtitles follows the source JSON.
+
+#### How batch status relates to per-file status (v1.5)
+
+`_batch/summary.json` written by `batch_transcribe.py` carries two layers of fact; do not read one as the other:
+
+- `counts` (`ok` / `skipped` / `failed` / `timeout`) and `results[].status` are the **process layer**: did the child exit 0, is the artefact pair complete. Exit 0 + JSON/MD present only proves that "something was written".
+- `task_counts` (`completed` / `partial` / `needs_review` / `failed`) and `results[].task_status` / `task_reasons` / `task_status_origin` are the **task layer**: the producer's verdict inherited verbatim from each file's JSON (`origin=declared`), or `failed` for a process-level failure (`origin=process`).
+
+Top-level `task_status` is aggregated with the following fixed priority (`judge_task`; reasons are kept per file with the key and the cause):
+
+| File situation | Batch `task_status` |
+|---|---|
+| Every file `completed` and the batch ran to the end | `completed` |
+| Any file `needs_review`, unless every file failed | `needs_review` (takes precedence over `partial`) |
+| Some files `failed` / `timeout` but others produced usable output, or any file `partial` | `partial` |
+| Every file `failed` / `timeout`, or no input matched | `failed` |
+| Batch interrupted (`finished=false`) | at least `partial`; an existing `needs_review` is kept |
+
+So "`done: 3 ok`, exit code 0" and "batch `completed`" are not the same thing: a file that transcribed to empty text (`needs_review`) still counts as `ok` with exit code 0 at the process layer, but the batch is `needs_review`, the console prints a `task status:` line and tags the file with `task=needs_review`. Exit-code semantics stay as in v1.4 (1 = some file failed or timed out); **CI should decide on `task_status` in `summary.json`**.
+
+Legacy JSON: artefacts written before v1.4 have no `task_status`. The batch does not treat "file exists" as `completed`; it infers from existing fields (`task_status_origin=inferred`): `error` or `qc.status=ERROR` → `failed`; empty segments, `timestamps=false`, QC REVIEW, `timeline.reliable=false` → `needs_review`; `timeline.incomplete` / non-empty `missing_intervals` → `partial`; non-empty segments with no negative signal → `completed` (still marked `inferred`, i.e. not declared by the producer). An artefact that declares `task_status=failed` is no longer treated as "done" and skipped forever; it is re-run next time.
+
+#### Effect of missing HLS segments / discontinuities
+
+Online fetching pulls segments by playlist position, so **a missing segment never shifts later audio earlier**: the gap is filled with silence in place, `timeline.incomplete=true`, `missing_intervals` lists the absolute ranges on the original video, `qc_check.py` raises `AUDIO WINDOW INCOMPLETE`, and the task status drops to `partial` (audio has holes but the timeline stays trustworthy). If a continuous run decodes to a length that does not match the requested range (typically a corrupt / undecodable segment), `timeline.reliable=false`, QC raises `TIMELINE UNRELIABLE` and the task status drops to `needs_review` — deliberately conservative: at that point there is no guarantee every sample sits at its original position, so a human should check. `EXT-X-DISCONTINUITY` and `EXT-X-MAP` changes split runs that are decoded separately and placed at their playlist positions; a window crossing such a boundary only produces a warning and does not change the status. v1.5 verified placement error ≤ 20 ms on real TS / fMP4 playlists generated with ffmpeg (PTS reset, sample-rate and channel changes, missing and corrupt segments) in `tests/run_media_unit.py`. **Discontinuity playlists on real online platforms have not been sampled specifically**; only the local real-media test is claimed here.
 
 ### Output format
 
@@ -779,7 +804,7 @@ asr-transcription/
 │   ├── video_digest.py       # orchestration: text first → ASR → frames → summary → QC
 │   ├── task_status.py        # shared four-state task status (completed/partial/needs_review/failed)
 │   └── to_subtitle.py        # export SRT/VTT from an existing JSON, no re-running ASR, no editing the source JSON
-├── tests/                    # thirteen zero-dependency suites, 2291 assertions in total
+├── tests/                    # fourteen zero-dependency offline suites (2446) + one ffmpeg-backed real-media suite (220)
 └── docs/
     ├── 转写经验_通用版.md      # the unsplit original notes; references win when they conflict
     ├── 字幕识别与OCR_调研与设计.md  # three routes and measurements; subtitle track → v0.6, hard subtitles → v0.7
@@ -808,15 +833,18 @@ python tests/run_digest_unit.py      # subtitle parsing, coverage assessment, su
 python tests/run_online_unit.py      # online on-demand transcription: window planning, task status, timeline aggregation
 python tests/run_status_unit.py      # task_status vocabulary and the per-script judge_task matrix
 python tests/run_subtitle_unit.py    # JSON→SRT/VTT: millisecond rounding, bad-cue skipping, no overwrite, source untouched
+python tests/run_batch_status_unit.py  # batch inherits per-file task_status (scenarios A–H, asserts summary.json)
+python tests/run_media_unit.py       # needs local ffmpeg: real TS/fMP4 playlists with discontinuity, missing segments, SRT/VTT parsing
 ```
 
-Actual run result (2026-11-30):
+Actual run result (2026-11-30, Windows / Python 3.13.3 / ffmpeg N-125829):
 
 ```text
 43 cases x (text + --json), 1183 assertions, 0 failures.
 43 assertions, 0 failures.
 79 assertions, 0 failures.
 145 assertions, 0 failures.
+155 assertions, 0 failures.
 106 assertions, 0 failures.
 74 assertions, 0 failures.
 126 assertions, 0 failures.
@@ -826,10 +854,13 @@ Actual run result (2026-11-30):
 53 assertions, 0 failures.
 46 assertions, 0 failures.
 69 assertions, 0 failures.
-(2291 assertions in total, 0 failures)
+220 assertions, 0 failures.   (run_media_unit.py, real ffmpeg media)
+(2446 offline assertions across fourteen suites; 2666 with the media suite; 0 failures)
 ```
 
-None of the thirteen needs network, a model, a GPU or ffmpeg. The batch end-to-end case drives `main()` with a fake `transcribe.py`, covering success, failure, skip, retry after a fix, and half-written artefacts; the subtitle unit test points `ffprobe` at a non-existent program to verify that a sidecar subtitle still produces a transcript without a probe; the OCR, cross-check and five online suites only test pure functions or mock HTTP/ffmpeg, so they run whether or not the OCR runtime or yt-dlp is installed; `run_subtitle_unit.py` even checks the sha256 of the source JSON, confirming that export does not modify the original file.
+None of the fourteen offline suites needs network, a model, a GPU or ffmpeg. The batch end-to-end case drives `main()` with a fake `transcribe.py`, covering success, failure, skip, retry after a fix, and half-written artefacts; `run_batch_status_unit.py` uses the same fake driver for scenarios A–H and asserts on the final `_batch/summary.json` (all clean / one file `needs_review` / partial failure / reasons preserved / all failed / interrupted mid-way / legacy JSON / incomplete artefacts); the subtitle unit test points `ffprobe` at a non-existent program to verify that a sidecar subtitle still produces a transcript without a probe; the OCR, cross-check and five online suites only test pure functions or mock HTTP/ffmpeg, so they run whether or not the OCR runtime or yt-dlp is installed; `run_subtitle_unit.py` even checks the sha256 of the source JSON, confirming that export does not modify the original file.
+
+`run_media_unit.py` is a different layer: it generates TS playlists with `EXT-X-DISCONTINUITY` (AAC 48 kHz mono → 44.1 kHz stereo, PTS reset) and fMP4 playlists (`EXT-X-MAP` change) with ffmpeg on the fly, serves them over loopback HTTP, decodes them with the real `media_stream.fetch_audio`, and checks timeline placement against audio blocks that change frequency every two seconds; missing and corrupt segments are carried through `online_transcribe` aggregation and `qc_check`. The ASR step in it is a fake model (MOCK) — **it is not an online-platform verification**; without ffmpeg it prints `SKIPPED` and exits 0.
 
 ### The "false green" trap on Windows
 
@@ -1047,7 +1078,7 @@ This repository is maintained by ChenChen913 as a personal project, with no comm
 
 - **Bugs and feature requests**: go to [Issues](https://github.com/ChenChen913/asr-transcription-skill/issues). Include the command, exit code, original error text, and the output of `check_env.py` (with local paths removed).
 - **PRs**: welcome, but there is no fixed process and no guarantee of timely handling. Open an issue first to explain what you are solving, so a large change is not rejected.
-- **Before submitting**: all thirteen test suites green, and run once more with `PYTHONUTF8` / `PYTHONIOENCODING` cleared (see [Development](#development)).
+- **Before submitting**: all fourteen offline test suites green, run once more with `PYTHONUTF8` / `PYTHONIOENCODING` cleared, and on a machine with ffmpeg also run `run_media_unit.py` (see [Development](#development)).
 - **Do not commit**: model weights, audio material, transcripts, credentials, absolute local paths.
 - **Do not add features just to support more models.** The goal of this repository is transcription quality and a reliable workflow, not model count.
 

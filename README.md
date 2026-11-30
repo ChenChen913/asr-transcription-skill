@@ -6,11 +6,11 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/python-3.13.x-3776ab.svg" alt="Python 3.13.x"></a>
   <img src="https://img.shields.io/badge/platform-Windows%2011%20%C2%B7%20verified-lightgrey.svg" alt="Platform: Windows 11, verified">
-  <img src="https://img.shields.io/badge/tests-2291%20offline%20assertions-brightgreen.svg" alt="2291 offline assertions">
+  <img src="https://img.shields.io/badge/tests-2446%20offline%20%2B%20220%20ffmpeg%20assertions-brightgreen.svg" alt="2446 offline + 220 ffmpeg assertions">
   <a href="https://github.com/ChenChen913/asr-transcription-skill/actions/workflows/tests.yml"><img src="https://github.com/ChenChen913/asr-transcription-skill/actions/workflows/tests.yml/badge.svg" alt="tests"></a>
 </p>
 
-给 Agent 加载的中文音视频转写技能包：**听**（语音转写）+ **看**（字幕轨抽取 / 画面 OCR）+ **互相校验**，并且能直接吃在线视频链接——先解析平台、只取需要的片段，不下载整片。附 2291 条离线断言。
+给 Agent 加载的中文音视频转写技能包：**听**（语音转写）+ **看**（字幕轨抽取 / 画面 OCR）+ **互相校验**，并且能直接吃在线视频链接——先解析平台、只取需要的片段，不下载整片。附 2446 条离线断言 + 220 条真实 ffmpeg 媒体断言。
 
 > [!NOTE]
 > 本仓库由 AI 辅助开发，脚本与数字都经人工实测复核，过程记录在 [`ROADMAP.md`](ROADMAP.md)。未验证的平台不写成「已支持」，见[已知限制](#已知限制)。
@@ -169,7 +169,7 @@ flowchart LR
 | 模型 | 一个 CTranslate2 目录，含 5 个文件：`config.json` / `model.bin` / `preprocessor_config.json` / `tokenizer.json` / `vocabulary.json` |
 | 磁盘 | turbo 约 1.51 GiB、large-v3 约 2.88 GiB |
 
-模型权重**不在本仓库**，需要自己下载（Hugging Face 或镜像）。没有模型时，`check_env.py` 与十三套测试仍可运行。
+模型权重**不在本仓库**，需要自己下载（Hugging Face 或镜像）。没有模型时，`check_env.py` 与十四套离线测试仍可运行。
 
 ### 安装
 
@@ -258,7 +258,7 @@ python scripts/video_digest.py "https://www.yspapp.cn/6Ifc" --out-dir "digest" -
 | 抽帧 | 已自动化，需 FFmpeg | `scripts/frame_grab.py` |
 | 在线按需转写 | 已自动化 | `scripts/online_transcribe.py` |
 | 视频文稿/摘要编排 | 已自动化 | `scripts/video_digest.py` |
-| 回归测试 | 已自动化 | `tests/` 下十三套 |
+| 回归测试 | 已自动化 | `tests/` 下十四套离线 + 一套真实 ffmpeg 媒体 |
 | 抽音频、异源对照、差异对齐、精编、留痕 | Agent 工作流 | Skill 指导 Agent 调命令、判读结果；没有对应脚本 |
 | 首末段回听、建术语表、提供标准答案、商用许可核对 | 手动 | 需要人工判断 |
 
@@ -360,7 +360,7 @@ out/
 ├── <key>.md            同名可读稿
 ├── <key>.json.prev     只有重跑中或重跑失败时才存在，不算完成
 ├── <key>.md.prev
-├── _batch/summary.json 计数 + 每文件结果，每处理完一个就落盘
+├── _batch/summary.json 进程计数 + 每文件结果 + 批次 task_status / task_counts，每处理完一个就落盘
 └── _batch/audio/       非 WAV 输入的 16 kHz 单声道解码副本，重跑复用
 ```
 
@@ -518,7 +518,32 @@ python scripts/to_subtitle.py "out/*.json" --format srt --out-dir subs
 python scripts/to_subtitle.py "out/01.json" --force          # 覆盖已存在的同名 .srt/.vtt
 ```
 
-时间戳按 `int(round(秒 × 1000))` 取整毫秒，跨小时不截断；cue 内换行压成空格（空行会提前截断 cue），VTT 额外转义 `&` / `<` / `>` / `-->`。无法表示的段（负数、`NaN`、`e <= s`、乱序、空文本）跳过并计数，**不静默改写时间戳**；已有同名 `.srt` 默认不覆盖（源视频可能自带 sidecar 字幕）。退出码：0 干净、1 写出了文件但有跳过段或某个输入失败、2 一个文件都没写出来（含同名 `.srt` / `.vtt` 已存在且没加 `--force` 的情况）。
+时间戳按 `int(round(秒 × 1000))` 取整毫秒，跨小时不截断；cue 内换行压成空格（空行会提前截断 cue），VTT 额外转义 `&` / `<` / `>` / `-->`。无法表示的段（负数、`NaN`、`e <= s`、乱序、空文本）跳过并计数，**不静默改写时间戳**；已有同名 `.srt` 默认不覆盖（源视频可能自带 sidecar 字幕）。退出码：0 干净、1 写出了文件但有跳过段或某个输入失败、2 一个文件都没写出来（含同名 `.srt` / `.vtt` 已存在且没加 `--force` 的情况）。导出**只读已有 JSON 的段级时间轴**，不会重新执行 ASR；JSON 是 `needs_review` / `partial` 时字幕照常导出，但 `to_subtitle.py` 会在报告里写出源文件的状态与原因，字幕的可信度以源 JSON 为准。
+
+#### 批次状态与单文件状态的关系（v1.5）
+
+`batch_transcribe.py` 的 `_batch/summary.json` 里有两层事实，不要混看：
+
+- `counts`（`ok` / `skipped` / `failed` / `timeout`）与 `results[].status` 是**进程层**结果：子进程是否退出 0、产物对是否完整。退出 0 + JSON/MD 齐全只证明「写出了东西」。
+- `task_counts`（`completed` / `partial` / `needs_review` / `failed`）与 `results[].task_status` / `task_reasons` / `task_status_origin` 是**任务层**结果：从每个文件的 JSON 里原样继承的生产者判定（`origin=declared`），进程级失败则为 `failed`（`origin=process`）。
+
+顶层 `task_status` 按下面的优先级汇总（`judge_task`，稳定可解释；原因逐文件保留，写明是哪个 key、为什么）：
+
+| 文件情况 | 批次 `task_status` |
+|---|---|
+| 全部 `completed`，且批次正常跑完 | `completed` |
+| 有文件 `needs_review`，没有全部失败 | `needs_review`（优先于 `partial`） |
+| 有文件 `failed` / `timeout` 但其余有可用结果，或有文件 `partial` | `partial` |
+| 全部 `failed` / `timeout`，或没有匹配到任何输入 | `failed` |
+| 批次中途中断（`finished=false`） | 不低于 `partial`；已有 `needs_review` 则保持 |
+
+所以「`done: 3 ok` 退出码 0」和「批次 `completed`」不是一回事：一个文件转写出空文本（`needs_review`）时，进程层仍是 `ok`、退出码仍是 0，但批次是 `needs_review`，控制台会打印 `task status:` 行和 `task=needs_review` 标记。退出码语义保持 v1.4 口径（1 = 有文件失败或超时），**CI 判断以 `summary.json` 的 `task_status` 为准**。
+
+历史 JSON 兼容：v1.4 之前的产物没有 `task_status`。批处理不会把「文件存在」当成 `completed`，而是按已有字段推断（`task_status_origin=inferred`）：有 `error` 或 `qc.status=ERROR` → `failed`；空分段、`timestamps=false`、QC REVIEW、`timeline.reliable=false` → `needs_review`；`timeline.incomplete` / 有 `missing_intervals` → `partial`；分段非空且没有任何负面信号 → `completed`（仍标 `inferred`，表示不是生产者声明的）。声明 `task_status=failed` 的产物不再被视为「已完成」而永久跳过，下一轮会重跑。
+
+#### HLS 缺失分片 / discontinuity 对结果的影响
+
+在线取流按播放列表取分片，**缺一个分片不会把后面的音频前移**：缺失区间在原位补静音，`timeline.incomplete=true`、`missing_intervals` 给出原片上的绝对区间；`qc_check.py` 对应报 `AUDIO WINDOW INCOMPLETE`，任务状态降为 `partial`（音频有缺口但时间轴仍可信）。如果某个连续游程解出来的时长与请求区间不符（通常是分片损坏 / 无法解码），`timeline.reliable=false`、QC 报 `TIMELINE UNRELIABLE`，任务状态降为 `needs_review`——这是刻意保守：此时不保证每个样本都落在原位，宁可让人复核。`EXT-X-DISCONTINUITY` 与 `EXT-X-MAP` 变化处会切分游程、按播放列表位置分别解码，窗口跨越断点只产生 warning，不改变状态；v1.5 用 ffmpeg 生成的真实 TS / fMP4 清单（PTS 重置、采样率与声道数变化、缺失与损坏分片）验证过时间轴位置误差 ≤ 20 ms（`tests/run_media_unit.py`）。**真实在线平台上的 discontinuity 清单尚未专门取样验证**，这里只声明本地真实媒体测试通过。
 
 
 ### 输出格式
@@ -779,7 +804,7 @@ asr-transcription/
 │   ├── video_digest.py       # 编排：文字优先 → ASR → 抽帧 → 摘要 → 质检
 │   ├── task_status.py        # 共享四态任务状态（completed/partial/needs_review/failed）
 │   └── to_subtitle.py        # 从已有 JSON 导出 SRT / VTT，不重跑 ASR、不改原 JSON
-├── tests/                    # 十三套零依赖测试，共 2291 条断言
+├── tests/                    # 十四套零依赖离线测试（2446 条）+ 一套需 ffmpeg 的真实媒体测试（220 条）
 └── docs/
     ├── 转写经验_通用版.md      # 未拆分的完整原文；与 references 冲突时以 references 为准
     ├── 字幕识别与OCR_调研与设计.md  # 三条通路与实测数据；字幕轨 → v0.6，硬字幕 → v0.7
@@ -799,6 +824,7 @@ python tests/run_smoke.py            # 质检契约：43 类输入 × 文本/JSO
 python tests/run_transcribe_unit.py  # 回退决策、耗时口径、产物原子写入
 python tests/run_subs_unit.py        # 字幕解析、选轨、外挂回落
 python tests/run_batch_unit.py       # 批处理规划、跳过判据、端到端集成
+python tests/run_batch_status_unit.py  # 批次继承单文件 task_status（场景 A–H，断言 summary.json）
 python tests/run_ocr_unit.py         # 文本清洗、字幕带定位、cue 合并
 python tests/run_merge_unit.py       # 对齐、相似度分级、时间偏移、报告结构
 python tests/run_adapters_unit.py    # AES 向量、MediaInfo 契约、m3u8、适配器分派
@@ -808,15 +834,17 @@ python tests/run_digest_unit.py      # 字幕解析、覆盖率评估、摘要�
 python tests/run_online_unit.py      # 在线按需转写：窗口规划、任务状态、时间轴汇总
 python tests/run_status_unit.py      # task_status 词表与各脚本 judge_task 矩阵
 python tests/run_subtitle_unit.py    # JSON→SRT/VTT：毫秒取整、坏段跳过、不覆盖、不改源
+python tests/run_media_unit.py       # 需要本机 ffmpeg：真实 TS/fMP4 清单的 discontinuity、缺失分片、SRT/VTT 解析
 ```
 
-实跑结果（2026-11-30）：
+实跑结果（2026-11-30，Windows / Python 3.13.3 / ffmpeg N-125829）：
 
 ```text
 43 cases x (text + --json), 1183 assertions, 0 failures.
 43 assertions, 0 failures.
 79 assertions, 0 failures.
 145 assertions, 0 failures.
+155 assertions, 0 failures.
 106 assertions, 0 failures.
 74 assertions, 0 failures.
 126 assertions, 0 failures.
@@ -826,10 +854,13 @@ python tests/run_subtitle_unit.py    # JSON→SRT/VTT：毫秒取整、坏段跳
 53 assertions, 0 failures.
 46 assertions, 0 failures.
 69 assertions, 0 failures.
-（合计 2291 条，0 failures）
+220 assertions, 0 failures.   （run_media_unit.py，真实 ffmpeg 媒体）
+（离线十四套合计 2446 条；加媒体套件 2666 条；0 failures）
 ```
 
-十三套都不需要网络、模型、GPU 或 ffmpeg。批处理的端到端用例用一个假 `transcribe.py` 驱动 `main()`，覆盖成功、失败、跳过、修复后重试、半成品产物；字幕单测把 `ffprobe` 指向不存在的程序，验证外挂字幕在无探针时仍能成稿；OCR、互校、五个在线套件只测纯函数或 mock 掉 HTTP/ffmpeg，所以装不装 OCR 运行时、有没有 yt-dlp 都能跑；`run_subtitle_unit.py` 连源 JSON 的 sha256 都检查，确认导出不会改原件。
+离线十四套都不需要网络、模型、GPU 或 ffmpeg。批处理的端到端用例用一个假 `transcribe.py` 驱动 `main()`，覆盖成功、失败、跳过、修复后重试、半成品产物；`run_batch_status_unit.py` 用同一个假驱动跑完场景 A–H 后直接断言 `_batch/summary.json`（全部正常 / 单文件 needs_review / 部分失败 / 原因保留 / 全部失败 / 中途中断 / 历史 JSON / 产物不完整）；字幕单测把 `ffprobe` 指向不存在的程序，验证外挂字幕在无探针时仍能成稿；OCR、互校、五个在线套件只测纯函数或 mock 掉 HTTP/ffmpeg，所以装不装 OCR 运行时、有没有 yt-dlp 都能跑；`run_subtitle_unit.py` 连源 JSON 的 sha256 都检查，确认导出不会改原件。
+
+`run_media_unit.py` 是另一层：用 ffmpeg 现场生成带 `EXT-X-DISCONTINUITY` 的 TS（AAC 48 kHz 单声道 → 44.1 kHz 立体声，PTS 重置）与 fMP4（`EXT-X-MAP` 变更）清单，经本机回环 HTTP 由 `media_stream.fetch_audio` 真实解码，按每段不同频率的音频核对时间轴位置；缺失 / 损坏分片走到 `online_transcribe` 汇总与 `qc_check`。其中 ASR 一步是假模型（MOCK），**不是在线平台验证**；没有 ffmpeg 时打印 `SKIPPED` 并退出 0。
 
 ### Windows 上的「假绿」陷阱
 
@@ -1046,7 +1077,7 @@ python scripts/ocr_subs.py --input p1.mp4 p2.mp4 --out-dir out --language zh
 
 - **报问题、提需求**：到 [Issues](https://github.com/ChenChen913/asr-transcription-skill/issues)。请附命令、退出码、错误原文，以及 `check_env.py` 的输出（去掉本机路径）。
 - **PR**：欢迎，但没有固定流程，也不保证及时处理。改动前先开 Issue 说清要解决什么，避免大改被拒。
-- **提交前**：十三套测试全绿，并在清空 `PYTHONUTF8` / `PYTHONIOENCODING` 的环境复跑一遍（见[开发](#开发)）。
+- **提交前**：十四套离线测试全绿，并在清空 `PYTHONUTF8` / `PYTHONIOENCODING` 的环境复跑一遍；有 ffmpeg 的机器再跑一遍 `run_media_unit.py`（见[开发](#开发)）。
 - **不要提交**：模型权重、音频素材、逐字稿、凭据、本机绝对路径。
 - **不要为了接更多模型而加功能**。这个仓库的目标是转写质量与可靠工作流，不是模型数量。
 

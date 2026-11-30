@@ -67,10 +67,11 @@ python scripts/merge_sources.py --heard "out/01.json" --seen "out/01.srt.json" -
 python scripts/transcribe.py --wav "<编号>.wav" --model "<模型目录>" --out "out/<配置>_<编号>.json" --tag "<配置>_<编号>"
 python scripts/qc_check.py "out/<配置>_<编号>.json"          # 人读
 python scripts/qc_check.py "out/<配置>_<编号>.json" --json   # 机读，可接 CI
-# 十三套离线测试（零网络 / 零模型 / 零 GPU）
-for t in smoke transcribe_unit subs_unit batch_unit ocr_unit merge_unit adapters_unit stream_unit frames_unit digest_unit online_unit status_unit subtitle_unit; do
+# 十四套离线测试（零网络 / 零模型 / 零 GPU）
+for t in smoke transcribe_unit subs_unit batch_unit batch_status_unit ocr_unit merge_unit adapters_unit stream_unit frames_unit digest_unit online_unit status_unit subtitle_unit; do
   python "tests/run_$t.py"
 done
+python tests/run_media_unit.py   # 需要本机 ffmpeg/ffprobe；没有则打印 SKIPPED
 ```
 
 > `qc_check.py` 退出码 1 = 有 ERROR 或 RED/REVIEW（**需人工复核，不等于判错**），0 = 无需复核。阈值严格大于：`gap > 8.00 s`、`overrun > 0.50 s`；可用 `--gap 10` / `--tail 15` 调整。分级含义见 `04-quality.md` §5.2.1。
@@ -100,7 +101,9 @@ python scripts/qc_check.py "out/*.json"        # 摘要不在 out/ 根下，不�
 
 > 默认收 WAV 与常见视频/音频容器（`.mp4 .mov .mkv .m4a .mp3 .flac` 等）。**非 WAV 会先用 ffmpeg 解成 16 kHz 单声道**，缓存在 `<out-dir>/_batch/audio/`，重跑复用、`--force` 才重抽；缓存不是"文件大于 44 字节就信"——先写 `.part-<pid>.wav`，用 `wave` 校验 16 kHz / 单声道 / 16 bit / 末尾一帧可读，通过才原子替换，失败与超时都清理临时文件，残缺缓存会触发重解码。纯 WAV 批次完全不调用 ffmpeg。匹配到非 WAV 而 PATH 里没有 ffmpeg 时，开跑**之前**就以退出码 2 停下，不会逐个文件失败。子目录要 `--recursive`。重跑同一条命令只重试失败项；`--timeout` 默认 1800 s/文件，也用于单次 ffmpeg 解码。
 >
-> 每个输入产出的是**一组成套产物**：`<key>.json` + `<key>.md`。跳过判据是这一组都完整（JSON 可解析且含 `segments`/`duration`，MD 存在且非空），所以中途被 Ctrl-C / 断电打断、只留下 JSON 的文件，下一轮会自动补跑，不会被当成「已完成」。
+> 每个输入产出的是**一组成套产物**：`<key>.json` + `<key>.md`。跳过判据是这一组都完整（JSON 可解析且含 `segments`/`duration`，MD 存在且非空）**且 JSON 里的 `task_status` 不是 `failed`**，所以中途被 Ctrl-C / 断电打断、只留下 JSON 的文件，下一轮会自动补跑，不会被当成「已完成」。
+>
+> **批次状态看 `_batch/summary.json` 的 `task_status`，不要看退出码**（v1.5）。`results[].task_status` / `task_reasons` 原样继承每个文件 JSON 的判定（历史产物没有该字段时按 error / QC / timeline 推断，`task_status_origin=inferred`），顶层 `task_counts` 给四态计数。全部 completed 才是 `completed`；有文件 `needs_review`（例如转写出空文本）→ 批次 `needs_review`；有失败 / 超时但其余有结果 → `partial`；全部失败 → `failed`。退出码 0 + `done: N ok` 只说明子进程都退出 0 且产物齐全。控制台末尾会打印 `task status: <状态> | <原因>`，非 completed 的文件行带 `task=<状态>`。
 
 ### Windows PowerShell 写法
 

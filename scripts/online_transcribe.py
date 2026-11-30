@@ -234,16 +234,19 @@ def run_windows(info, windows, args, opts, audio_dir, prompt):
         covered_end = float(fetched.get("covered_end", we))
         covered = covered_end - covered_start
         audio_seconds = float(fetched.get("audio_seconds") or covered)
+        # media_stream.fetch_audio reports these on the SOURCE timeline (a
+        # window 60-80 with a hole at 65 says [65, 66], not [5, 6]); adding
+        # ws again would move every hole by the window start.
         missing_intervals = fetched.get("missing_intervals") or []
-        audio_intervals = fetched.get("audio_intervals") or [[0.0, we - ws]]
+        audio_intervals = fetched.get("audio_intervals") or [[ws, we]]
         tl = fetched.get("timeline") if isinstance(fetched.get("timeline"), dict) else {}
         covered_total += audio_seconds
         spans.append((covered_start, covered_end))
         for a, b in audio_intervals:
             if float(b) > float(a):
-                audio_spans.append((round(ws + float(a), 3), round(ws + float(b), 3)))
+                audio_spans.append((round(float(a), 3), round(float(b), 3)))
         for a, b in missing_intervals:
-            missing_all.append((round(ws + float(a), 3), round(ws + float(b), 3)))
+            missing_all.append((round(float(a), 3), round(float(b), 3)))
         missing_segments_total += int(fetched.get("missing_segments") or 0)
         if fetched.get("incomplete"):
             incomplete_windows.append([ws, we])

@@ -15,11 +15,12 @@
    - 本地：`python scripts/transcribe.py --wav <wav> --model <ct2-dir> --out <json> [--tag]`
    - 在线：`python scripts/online_transcribe.py "<URL>" --model <ct2-dir> --out <json> --start 60 --end 140 --qc`
    - 成品：`python scripts/video_digest.py "<URL>" --out-dir digest --start 60 --end 140 --frames 4`
-6. **测试命令**（十三套，全部零网络 / 零模型 / 零 GPU）：
+6. **测试命令**（十四套离线，全部零网络 / 零模型 / 零 GPU；加一套需本机 ffmpeg 的真实媒体套件）：
    - `python tests/run_smoke.py` → `43 cases x (text + --json), 1183 assertions, 0 failures.`
    - `python tests/run_transcribe_unit.py` → `43 assertions, 0 failures.`
    - `python tests/run_subs_unit.py` → `79 assertions, 0 failures.`
    - `python tests/run_batch_unit.py` → `145 assertions, 0 failures.`
+   - `python tests/run_batch_status_unit.py` → `155 assertions, 0 failures.`
    - `python tests/run_ocr_unit.py` → `106 assertions, 0 failures.`
    - `python tests/run_merge_unit.py` → `74 assertions, 0 failures.`
    - `python tests/run_adapters_unit.py` → `126 assertions, 0 failures.`
@@ -29,14 +30,15 @@
    - `python tests/run_online_unit.py` → `53 assertions, 0 failures.`
    - `python tests/run_status_unit.py` → `46 assertions, 0 failures.`
    - `python tests/run_subtitle_unit.py` → `69 assertions, 0 failures.`
-   - 合计 **2291** 条断言（v1.3 为 1928，时间轴 / 任务状态 / 字幕导出新增 363 条）。
+   - `python tests/run_media_unit.py` → `220 assertions, 0 failures.`（需本机 ffmpeg/ffprobe；缺失时打印 SKIPPED 退出 0。ffmpeg 现场生成 TS/fMP4 discontinuity 清单经真实 `fetch_audio` 解码；ASR 为假模型）
+   - 离线合计 **2446** 条断言（v1.4 为 2291，批次状态继承新增 155 条）；加媒体套件 **2666** 条。
 7. **构建命令**：无构建步骤。语法检查 `python -m compileall -q scripts tests adapters`。
-8. **目录结构**（v1.4 提交后 67 个受版本控制文件：`git ls-files | wc -l` 当前为 62（v1.3 已跟踪文件），加 5 个本版新增、尚未提交的文件；`Get-ChildItem -Recurse -File` 排除 `.git`/`__pycache__` 后同为 67）：
+8. **目录结构**（v1.5 提交后 69 个受版本控制文件：v1.4 为 67，本版新增 2 个测试文件 `tests/run_batch_status_unit.py` / `tests/run_media_unit.py`；`Get-ChildItem -Recurse -File` 排除 `.git`/`__pycache__` 后同为 69）：
    - `SKILL.md`（175 行）— 主文件：触发条件 + 本地/在线两套流程骨架 + 路由表 + 铁律 + 硬约束
    - `adapters/`（12 个文件）— 平台解析层：`base.py` `net.py` `crypto.py` `hls.py` `registry.py` `tools.py` `local_adapter.py` `direct_adapter.py` `ytdlp_adapter.py` `yangshipin_adapter.py` `cctv_adapter.py` `__init__.py`
    - `references/`（13 个文件）— 按问题路由的细节，逐个 grep 定位；11–13 为平台矩阵 / 在线链路 / 官方文字稿
    - `scripts/`（14 个）— 原有 7 个 + 在线 5 个（`probe_media.py` / `media_stream.py` / `frame_grab.py` / `online_transcribe.py` / `video_digest.py`）+ `task_status.py`（统一任务状态）+ `to_subtitle.py`（JSON→SRT/VTT 导出）
-   - `tests/`（13 个）— 上述十三套断言
+   - `tests/`（15 个）— 上述十四套离线断言 + 一套 ffmpeg 真实媒体断言
    - `docs/`（4 个）— 转写经验原文、OCR 调研、参考项目评估、`融合架构.md`
    - `ROADMAP.md` — 版本记录、条件触发项、红线
    - `NOTICE.md` — 授权范围与第三方归属声明
@@ -81,17 +83,17 @@
     - `to_subtitle.py`：0 干净（该写的都写了，无跳过/失败）｜1 至少写出一个文件，但有 cue 被跳过（非法 / 负值 / 非有限 / `end<=start` / 乱序 / 空文本）或某个输入失败｜2 什么都没写（全部输入失败，或所有目标 `.srt/.vtt` 已存在且未给 `--force`）
 13. **模型目录**：必须是含 5 个文件的 CTranslate2 目录。`ls /d/hf-models/faster-whisper-large-v3-turbo | wc -l` → 5：`config.json` / `model.bin` / `preprocessor_config.json` / `tokenizer.json` / `vocabulary.json`；`model.bin` 1,617,884,929 B（约 1.51 GiB）。
 14. **已有文档**：`SKILL.md`、`references/01–13`、`ROADMAP.md`、`NOTICE.md`、`docs/`（4 篇）、`README.md` + `README_EN.md`（中英双语）。
-15. **仓库**：`https://github.com/ChenChen913/asr-transcription-skill`，分支 `master`，公开，67 个文件（v1.4 提交后）。
+15. **仓库**：`https://github.com/ChenChen913/asr-transcription-skill`，分支 `master`，公开，69 个文件（v1.5 提交后）。
 16. **许可证**：MIT，`Copyright (c) 2026 ChenChen913`（`LICENSE` 第 3 行）。`adapters/` 下央视频签名算法为同作者 `video-digest`（MIT）的纯 Python 重写；`yt-dlp`（Unlicense）与 FFmpeg 为可选外部工具，不打包。
 17. **性能数字的出处**：本地 ASR：4 段中文短口播（1.31 / 1.50 / 2.12 / 3.90 分钟）、9 种配置共 28 次运行、2026-11-05 单机、波动约 ±30%（`references/01-selection.md` §1.7）。关键值：turbo/GPU 约 19×、turbo/CPU 约 2.6–2.9×、large-v3/GPU 约 6×、SenseVoice q8 GGUF/CPU 约 27–28×。
     在线取用（2026-11-30 实测）：央视频 60–75 s 音频 573 KB / 0.68 s；B 站 20–35 s 音频 480 KB / 0.76 s；单帧约 31–115 KB；41 分钟节目整片约 350 MB（不下载整片）。
 18. **演示素材**：仓库内**没有**截图或 GIF（`find . -iname "*.png" -o -iname "*.gif"` → 0）。README 改用 Mermaid 流程图 + 实际终端输出替代。
-19. **任务状态（v1.4）**：`scripts/task_status.py` 统一四态 `completed` / `partial` / `needs_review` / `failed`（`SEVERITY` 只升不降，原因去重）。`transcribe.py` / `extract_subs.py` / `ocr_subs.py` / `online_transcribe.py` / `merge_sources.py` / `video_digest.py` 写 `task_status` + `task_reasons`，`batch_transcribe.py` 写到 `_batch/summary.json` 顶部。口径：completed = 有产物且无已知缺失；partial = 已知覆盖缺口（窗口缺失 / 字幕只覆盖部分 / 批量部分失败）；needs_review = 有迹象表明可能不对（时间轴不可靠 / QC REVIEW / 来源需人工裁决）；failed = 没有可用产物（无文字无分段 / QC ERROR / 全部窗口失败）。**写出 MD 或退出码 0 都不等于 completed**；旧 `status` / `qc.status` 键与词表不动。
+19. **任务状态（v1.4；v1.5 补批次继承）**：`scripts/task_status.py` 统一四态 `completed` / `partial` / `needs_review` / `failed`（`SEVERITY` 只升不降，原因去重）。`transcribe.py` / `extract_subs.py` / `ocr_subs.py` / `online_transcribe.py` / `merge_sources.py` / `video_digest.py` 写 `task_status` + `task_reasons`，`batch_transcribe.py` 写到 `_batch/summary.json` 顶部。口径：completed = 有产物且无已知缺失；partial = 已知覆盖缺口（窗口缺失 / 字幕只覆盖部分 / 批量部分失败）；needs_review = 有迹象表明可能不对（时间轴不可靠 / QC REVIEW / 来源需人工裁决）；failed = 没有可用产物（无文字无分段 / QC ERROR / 全部窗口失败）。**写出 MD 或退出码 0 都不等于 completed**；旧 `status` / `qc.status` 键与词表不动。**v1.5**：批处理 `results[]` 新增 `task_status` / `task_reasons` / `task_status_origin`，顶层新增 `task_counts`；批次状态由单文件状态 + 进程失败 / 超时 / 中断 / 产物完整性汇总（全部 completed → completed；有 needs_review → needs_review；有失败但有可用结果 / partial / 中断 → partial；全部失败或无输入 → failed）。无 `task_status` 的历史 JSON 按 error / QC / timeline 推断并标 `origin=inferred`，不默认 completed。退出码语义不变（有 failed/timeout → 1）。
 
 ## B. 需人工补充（已由作者既有文档提取并经本人确认）
 
-- **一句话描述（中文）**：给 Agent 加载的中文音视频转写技能包：本地听写、字幕与画面 OCR、两路互校，在线视频链接解析与按需取用，质检脚本与第三方归属，附 2291 条离线断言。
-- **一句话描述（英文）**：An agent-loadable Chinese ASR skill: local transcription, subtitles, on-screen OCR, cross-checking, online-video resolution with on-demand window fetching, QC scripts and attribution, with 2291 offline assertions.
+- **一句话描述（中文）**：给 Agent 加载的中文音视频转写技能包：本地听写、字幕与画面 OCR、两路互校，在线视频链接解析与按需取用，质检脚本与第三方归属，附 2446 条离线断言 + 220 条真实 ffmpeg 媒体断言。
+- **一句话描述（英文）**：An agent-loadable Chinese ASR skill: local transcription, subtitles, on-screen OCR, cross-checking, online-video resolution with on-demand window fetching, QC scripts and attribution, with 2446 offline assertions + 220 real-ffmpeg media assertions.
 - **为什么做这个项目**：来源 `ROADMAP.md` v0.1 条目 + `SKILL.md`「目的」+ `README.md` 第 1 节。核心：多轮实测沉淀，失败多来自流程而非模型；v1.3 起把"在线视频先查稿、只取需要的片段"并入同一条流水线。
 - **目标用户**：要把中文口播视频转成可复核稿件的 Windows 用户（有 Python 基础、能读命令行）；以及接手的 Agent。
 - **与同类方案的差异**：不做模型封装或云服务；把「质检分级 + 人工三查 + 归属登记」写进流程；没有可信标准答案就不报准确率；在线视频不下载整片、不绕 DRM、解析失败按原因分类而不是谎报成功。
@@ -102,7 +104,7 @@
 
 ## 核对记录
 
-- [x] 所有命令实际执行过（十三套测试、14 个脚本中 13 份 CLI `--help`（`task_status.py` 无命令行）、`pip show`、`ls` 模型目录、在线链路实测）
+- [x] 所有命令实际执行过（十四套离线测试 + `run_media_unit.py` 真实媒体套件、14 个脚本中 13 份 CLI `--help`（`task_status.py` 无命令行）、`pip show`、`ls` 模型目录、在线链路实测）
 - [x] 所有环境变量在代码中能搜到（仅 `PATH` / `PYTHONUTF8` / `PYTHONIOENCODING`，无业务变量）
 - [x] 目录结构与实际一致（67 个受版本控制文件）
 - [x] 无臆造项；查不到的写「未验证」，不补全

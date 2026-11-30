@@ -102,6 +102,8 @@ DRM（Widevine/PlayReady/FairPlay）**不支持也不绕过**：检测到就说�
 
 **完整度与任务状态**：每个窗口的 `timeline` 会汇总到顶层 `timeline`：`coverage_ratio`（真实音频 / 请求秒数）、`audio_seconds`、`missing_intervals`、`missing_audio_s`、`missing_segments`、`windows_incomplete` / `windows_failed`、`unreliable_windows`、`reliable` / `complete`；`window` 块也带 `coverage_ratio`。产物顶层写 `task_status` + `task_reasons`（`scripts/task_status.py` 四态：`completed` / `partial` / `needs_review` / `failed`，严重度只升不降）。**写 MD 或退出码 0 都不等于 completed**。
 
+**HLS 缺失分片与 discontinuity（v1.5 实测口径）**：`fetch_audio` 返回的 `missing_intervals` 是**原片绝对区间**，`run_windows` 直接汇总到顶层（v1.5 修正了窗口起点 > 0 时再叠加一次窗口偏移的 bug，之前顶层区间与 QC RED 的位置会偏晚 `start` 秒）。缺分片不会让后文音频前移——缺失处原位补静音，状态 `partial`，QC 报 `AUDIO WINDOW INCOMPLETE`；某个连续游程解出的时长与请求区间不符（分片损坏 / 解不出）则 `timeline.reliable=false`、状态 `needs_review`、QC 报 `TIMELINE UNRELIABLE`。`EXT-X-DISCONTINUITY` / `EXT-X-MAP` 变化处切分游程、分别解码后按播放列表位置放回，跨断点只记 warning 不改状态。用 ffmpeg 现场生成的 TS（AAC 48 kHz 单声道 → 44.1 kHz 立体声，PTS 重置）与 fMP4（换 `EXT-X-MAP`）清单实测，跨断点的音频块位置误差 ≤ 20 ms（`tests/run_media_unit.py`）；**真实在线平台的 discontinuity 清单尚未专门取样**。
+
 ## 失败与成本（实测，2026-11-30）
 
 | 场景 | 实测 |

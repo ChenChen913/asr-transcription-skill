@@ -110,6 +110,9 @@ def test_judge_status():
 
 
 def fake_fetch(calls):
+    # media_stream.fetch_audio contract: intervals are ABSOLUTE on the source
+    # timeline (a 20-30 window with a hole at 25 says [25, 26]), never
+    # relative to the window start.
     def fetch(info, ws, we, wav, opts):
         calls.append((ws, we))
         if ws >= 30.0:
@@ -118,7 +121,7 @@ def fake_fetch(calls):
                "covered_start": ws, "covered_end": we,
                "segments": 3, "bytes": 1500, "warnings": [],
                "incomplete": False, "missing_intervals": [],
-               "audio_seconds": we - ws, "audio_intervals": [[0.0, we - ws]],
+               "audio_seconds": we - ws, "audio_intervals": [[ws, we]],
                "missing_segments": 0,
                "timeline": {"placement": "playlist", "reliable": True,
                             "incomplete": False, "missing_intervals": [],
@@ -136,10 +139,10 @@ def fake_fetch(calls):
                        warnings=["窗口不完整：4.0-6.0 s 以静音占位"])
         elif ws == 20.0:
             out.update(incomplete=True, missing_segments=1, audio_seconds=9.0,
-                       missing_intervals=[[5.0, 6.0]],
-                       audio_intervals=[[0.0, 5.0], [6.0, 9.0]],
+                       missing_intervals=[[25.0, 26.0]],
+                       audio_intervals=[[20.0, 25.0], [26.0, 29.0]],
                        timeline={"placement": "playlist", "reliable": False,
-                                 "incomplete": True, "missing_intervals": [[5.0, 6.0]],
+                                 "incomplete": True, "missing_intervals": [[25.0, 26.0]],
                                  "issues": ["decoded 8.90s vs 10.00s requested"],
                                  "discontinuity_crossed": True},
                        warnings=["时间轴不可靠"])
@@ -170,7 +173,7 @@ def test_run_windows_mapping(tmpdir):
           "failed window carries the fetch error")
     eq(result["rows"][0]["incomplete"], True, "row records the incomplete window")
     eq(result["rows"][0]["missing_intervals"], [[4.0, 6.0]],
-       "row keeps window-relative missing intervals")
+       "row keeps the window's absolute missing intervals (fetch_audio contract)")
     eq(result["rows"][0]["timeline"]["placement"], "playlist",
        "row keeps the timeline block")
     eq(result["missing_intervals"], [[4.0, 6.0], [25.0, 26.0]],
